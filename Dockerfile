@@ -1,4 +1,4 @@
-FROM node:24-slim@sha256:a5f4366e834695d5f363b920c104953a535d3a9864d1bdf74566a0ebe01daee5 AS frontend
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS frontend
 WORKDIR /build
 
 COPY frontend/package.json frontend/package-lock.json ./
@@ -24,7 +24,7 @@ COPY api/ ./api/
 RUN --mount=type=cache,target=/root/.cache/pip pip install .
 
 
-FROM node:24-slim@sha256:a5f4366e834695d5f363b920c104953a535d3a9864d1bdf74566a0ebe01daee5 AS cli
+FROM node:24-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS cli
 RUN npm install -g --prefix /opt/cli @anthropic-ai/claude-code @openai/codex
 
 
