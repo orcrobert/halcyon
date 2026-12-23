@@ -363,8 +363,11 @@ function AuthedApp() {
       const created = await duplicateElement(element.id)
       forget([created.label])
       applyElementMix(created)
-      appendElement(created)
-      await join(created)
+      try {
+        await join(created)
+      } finally {
+        appendElement(created)
+      }
     } catch (err) {
       setActionError(extractErrors(err).message)
     }
