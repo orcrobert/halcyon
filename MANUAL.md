@@ -199,6 +199,8 @@ On the dashboard every layer is a strip:
 - **Volume**, **EQ** (low shelf 200 Hz, peak 1 kHz, high shelf 8 kHz on top of
   the automatic corrective EQ), **pan** (−1..1) and **depth** (reverb send,
   0..1). Edits save themselves.
+- **Mute**, per layer or all at once: saved with the layer, and each level comes
+  back on unmute.
 - **Density** on event layers: how often the one-shot recurs.
 - **Regenerate** (↻): say what you did not like and the layer is rewritten and
   generated again; leave the note empty to roll the same prompt again. It runs
@@ -214,7 +216,8 @@ For the whole scene:
   presets).
 - **Animate**: slow autonomous drift of pan, volume and depth.
 - **Export**: render 30 s, 1, 2 or 5 minutes of the current mix to a WAV. The
-  same length always renders the same file.
+  same length always renders the same file. It uses the levels you set, also
+  while paused; the drift of Animate is not rendered.
 - **Take another**: generate the scene again as a *new* soundscape from the
   layers you have now, leaving this one untouched.
 - **Quality warnings**: clips flagged for clipping, bursts, dropouts, harshness

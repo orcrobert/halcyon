@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import type { Atmosphere, Element } from '../types'
 import type { EQState } from '../hooks/useAudioEngine'
+import { isSilent, sceneTuning } from '../hooks/mixState'
 import { TrackStrip } from './TrackStrip'
 import { Visualizer } from './Visualizer'
 import { TuningControl } from './TuningControl'
@@ -111,6 +112,7 @@ interface Props {
   getAnalyser: () => AnalyserNode | null
   onPlayPause: () => Promise<void>
   onVolumeChange: (label: string, volume: number) => void
+  onMuteChange: (label: string, muted: boolean) => void
   onEQChange: (label: string, eq: EQState) => void
   onPanChange: (label: string, pan: number) => void
   onDepthChange: (label: string, depth: number) => void
@@ -126,7 +128,6 @@ interface Props {
   onDismissActionError: () => void
   onStartAnimate: (cb: (values: Map<string, AnimatedValues>) => void) => void
   onStopAnimate: () => void
-  onSetAnimateMuted: (muted: Set<string>) => void
   onBinauralToggle: () => void
   onBinauralPreset: (beatHz: number) => void
   onBinauralLeftHz: (hz: number) => void
@@ -139,10 +140,10 @@ interface Props {
 
 export function DashboardView({
   session, playing, getAnalyser, onPlayPause,
-  onVolumeChange, onEQChange, onPanChange, onDepthChange, onIntervalChange, onTuningChange,
+  onVolumeChange, onMuteChange, onEQChange, onPanChange, onDepthChange, onIntervalChange, onTuningChange,
   onExport, onReset, onRegenerateElement, onDeleteElement, onRegenerateScene, onQualityChoice,
   actionError, onDismissActionError,
-  onStartAnimate, onStopAnimate, onSetAnimateMuted,
+  onStartAnimate, onStopAnimate,
   onBinauralToggle, onBinauralPreset, onBinauralLeftHz, onBinauralRightHz,
   binauralActive, binauralBeatHz, binauralLeftHz, binauralRightHz,
 }: Props) {
@@ -154,45 +155,13 @@ export function DashboardView({
   const [submittingRegen, setSubmittingRegen] = useState(false)
   const [sceneRegenerating, setSceneRegenerating] = useState(false)
   const [qualitySubmitting, setQualitySubmitting] = useState(false)
-  const [mutedTracks, setMutedTracks] = useState<Set<string>>(new Set())
   const [animating, setAnimating] = useState(false)
   const [animatedValues, setAnimatedValues] = useState<Map<string, AnimatedValues>>(new Map())
-  const volumeMap = useRef<Map<string, number>>(
-    new Map((session.elements ?? []).map(e => [e.label, e.volume]))
-  )
-
-  const labels = (session.elements ?? []).map(e => e.label)
-  const allMutedLocal = labels.length > 0 && labels.every(l => mutedTracks.has(l))
-
-  const handleVolumeChange = useCallback((label: string, volume: number) => {
-    if (volume > 0) volumeMap.current.set(label, volume)
-    onVolumeChange(label, volume)
-  }, [onVolumeChange])
-
-  const handleMuteChange = useCallback((label: string, m: boolean) => {
-    setMutedTracks(prev => {
-      const next = new Set(prev)
-      if (m) next.add(label); else next.delete(label)
-      onSetAnimateMuted(next)
-      return next
-    })
-  }, [onSetAnimateMuted])
+  const elements = session.elements ?? []
+  const allMuted = elements.length > 0 && elements.every(isSilent)
 
   function handleMuteAll() {
-    if (allMutedLocal) {
-      const next = new Set<string>()
-      setMutedTracks(next)
-      onSetAnimateMuted(next)
-      for (const label of labels) {
-        const vol = volumeMap.current.get(label) ?? 1
-        onVolumeChange(label, vol)
-      }
-    } else {
-      const next = new Set(labels)
-      setMutedTracks(next)
-      onSetAnimateMuted(next)
-      for (const label of labels) onVolumeChange(label, 0)
-    }
+    for (const el of elements) onMuteChange(el.label, !allMuted)
   }
 
   const handleRegenerateSubmit = useCallback(async (feedback: string) => {
@@ -248,7 +217,7 @@ export function DashboardView({
     <div className="min-h-screen flex flex-col bg-bg">
       <TuningControl
         onTuningChange={onTuningChange}
-        initialFreq={session.elements?.[0]?.tuning_hz ?? 440}
+        initialFreq={sceneTuning(session.elements)}
       />
 
       <header className="flex items-center justify-between border-b border-line-soft" style={{ padding: isMobile ? '12px 16px' : '18px 32px', gap: 12 }}>
@@ -388,13 +357,13 @@ export function DashboardView({
               style={{
                 fontSize: 10, fontFamily: 'inherit', letterSpacing: '0.1em',
                 padding: '4px 14px', borderRadius: 8, cursor: 'pointer',
-                border: allMutedLocal ? '1px solid color-mix(in srgb, var(--color-danger) 35%, transparent)' : '1px solid color-mix(in srgb, var(--color-wash) 7%, transparent)',
-                background: allMutedLocal ? 'color-mix(in srgb, var(--color-danger) 8%, transparent)' : 'color-mix(in srgb, var(--color-wash) 2%, transparent)',
-                color: allMutedLocal ? 'var(--color-danger-bright)' : 'var(--color-ink-ghost)',
+                border: allMuted ? '1px solid color-mix(in srgb, var(--color-danger) 35%, transparent)' : '1px solid color-mix(in srgb, var(--color-wash) 7%, transparent)',
+                background: allMuted ? 'color-mix(in srgb, var(--color-danger) 8%, transparent)' : 'color-mix(in srgb, var(--color-wash) 2%, transparent)',
+                color: allMuted ? 'var(--color-danger-bright)' : 'var(--color-ink-ghost)',
                 transition: 'all 0.2s',
               }}
             >
-              {allMutedLocal ? 'unmute all' : 'mute all'}
+              {allMuted ? 'unmute all' : 'mute all'}
             </button>
 
             <button
@@ -432,12 +401,12 @@ export function DashboardView({
                 styleName={session.style?.name ?? null}
                 onRegenerate={setRegenerating}
                 onDelete={onDeleteElement}
-                muted={mutedTracks.has(el.label)}
+                muted={isSilent(el)}
                 animatedVolume={anim?.vol}
                 animatedPan={anim?.pan}
                 animatedDepth={anim?.depth}
-                onMuteChange={handleMuteChange}
-                onVolumeChange={handleVolumeChange}
+                onMuteChange={onMuteChange}
+                onVolumeChange={onVolumeChange}
                 onEQChange={onEQChange}
                 onPanChange={onPanChange}
                 onDepthChange={onDepthChange}

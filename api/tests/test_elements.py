@@ -63,6 +63,44 @@ def test_patch_keeps_where_a_mixer_band_came_from(client, auth, element):
     assert body["eq_json"] == bands
 
 
+def test_a_layer_starts_unmuted(element):
+    assert element["muted"] is False
+
+
+def test_muting_persists_and_leaves_the_volume_alone(
+    client, auth, ready_atmosphere, element
+):
+    client.patch(
+        f"/api/elements/{element['id']}", headers=auth, json={"muted": True}
+    )
+
+    stored = client.get(
+        f"/api/atmospheres/{ready_atmosphere}", headers=auth
+    ).json()["data"]["elements"][0]
+
+    assert stored["muted"] is True
+    assert stored["volume"] == element["volume"]
+
+
+def test_patching_other_controls_keeps_a_layer_muted(client, auth, element):
+    url = f"/api/elements/{element['id']}"
+    client.patch(url, headers=auth, json={"muted": True})
+
+    body = client.patch(url, headers=auth, json={"pan": 0.5}).json()["data"]
+
+    assert body["muted"] is True
+
+
+def test_unmuting_keeps_the_volume(client, auth, element):
+    url = f"/api/elements/{element['id']}"
+    client.patch(url, headers=auth, json={"volume": 1.2, "muted": True})
+
+    body = client.patch(url, headers=auth, json={"muted": False}).json()["data"]
+
+    assert body["muted"] is False
+    assert body["volume"] == 1.2
+
+
 @pytest.mark.parametrize(
     "payload",
     [
@@ -88,7 +126,13 @@ def test_reset_restores_the_original_mix(client, auth, element):
     client.patch(
         f"/api/elements/{element['id']}",
         headers=auth,
-        json={"volume": 0.1, "pan": 0.9, "depth": 0.8, "tuning_hz": 400},
+        json={
+            "volume": 0.1,
+            "pan": 0.9,
+            "depth": 0.8,
+            "tuning_hz": 400,
+            "muted": True,
+        },
     )
 
     body = client.post(f"/api/elements/{element['id']}/reset", headers=auth).json()["data"]
@@ -98,6 +142,7 @@ def test_reset_restores_the_original_mix(client, auth, element):
     assert body["depth"] == element["original"]["depth"]
     assert body["eq_json"] == element["original"]["eq_json"]
     assert body["tuning_hz"] == 440.0
+    assert body["muted"] is False
 
 
 def test_elements_are_scoped_to_their_owner(client, element, other):

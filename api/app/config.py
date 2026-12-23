@@ -28,6 +28,10 @@ MAX_REVIEW_LAYERS = 12
 MIN_STYLE_S = 1.5
 MAX_STYLE_S = 4.5
 MAX_STYLE_BYTES = 4 * 1024 * 1024
+DEFAULT_BASE_URLS = {
+    "ollama": "http://localhost:11434",
+    "openai": "https://api.openai.com/v1",
+}
 
 logger = logging.getLogger(__name__)
 

@@ -34,6 +34,10 @@ Definitive reference for how the system fits together. Skim
   rendering for the life of the page.
 - **Persistence of edits**: `hooks/useDebouncedPatcher.ts` batches mix edits and
   `PATCH`es them to the API (250 ms debounce, flush on unload).
+- **Mute**: stored apart from the level as `Element.muted` (null means not
+  muted). Muting saves only `muted`; the engine plays gain 0. Unmuting a layer
+  whose `volume` is 0 restores `original.volume`. Reset clears it, regeneration
+  keeps it, a new take starts unmuted. `hooks/mixState.ts` holds these rules.
 - **Other hooks**: `eventScheduler.ts` (pure one-shot scheduling, seeded for
   export), `styleClip.ts` (style-clip crop maths), `generatorStore.ts` (the one
   copy of the generator list).

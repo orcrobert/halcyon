@@ -127,8 +127,9 @@ carries the Modal ones because `generators/modal/deploy.py` reads the repo-root
 
 Every decomposer value is an **instance default**. Each user can override the
 provider, model, base URL, API key and system prompt from their account page, so
-one instance can serve people using different models. Switching provider drops
-the instance key, so one provider's key is never sent to another.
+one instance can serve people using different models. The instance key is used
+only with the instance's own provider and base URL: a user who changes either
+needs their own key, unless their server takes none.
 
 The system prompt shipped in `api/prompts/decomposer.txt` is the default for
 everyone. A user who edits it in the account page stores their own copy;

@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from api.app.config import DEFAULT_TEXTURE_TAKES, settings
+from api.app.config import DEFAULT_BASE_URLS, DEFAULT_TEXTURE_TAKES, settings
 from api.app.models.tables import GeneratorProfile, UserSettings
 from api.app.security import decrypt_secret
 from api.app.services.generator_options import request_options
@@ -76,6 +76,14 @@ def _generator_fields(
     }
 
 
+def _is_instance_endpoint(provider: str, base_url: str | None) -> bool:
+    fallback = DEFAULT_BASE_URLS.get(provider.strip().lower())
+    if fallback is None:
+        return True
+    instance = settings.decomposer_base_url or fallback
+    return (base_url or fallback).rstrip("/") == instance.rstrip("/")
+
+
 def resolve_config(
     preferences: UserSettings | None,
     generators: Sequence[GeneratorProfile] | None = None,
@@ -96,16 +104,19 @@ def resolve_config(
 
     provider = preferences.decomposer_provider or defaults.decomposer_provider
     switched_provider = provider != defaults.decomposer_provider
+    base_url = preferences.decomposer_base_url or (
+        None if switched_provider else defaults.decomposer_base_url
+    )
+    inherits_key = not switched_provider and _is_instance_endpoint(provider, base_url)
 
     return RunConfig(
         **_generator_fields(preferences, generators),
         decomposer_provider=provider,
         decomposer_model=preferences.decomposer_model
         or (None if switched_provider else defaults.decomposer_model),
-        decomposer_base_url=preferences.decomposer_base_url
-        or (None if switched_provider else defaults.decomposer_base_url),
+        decomposer_base_url=base_url,
         decomposer_api_key=decrypt_secret(preferences.decomposer_api_key_enc)
-        or (None if switched_provider else defaults.decomposer_api_key),
+        or (defaults.decomposer_api_key if inherits_key else None),
         decomposer_prompt=preferences.decomposer_prompt or defaults.decomposer_prompt,
         texture_takes=texture_takes(preferences),
     )

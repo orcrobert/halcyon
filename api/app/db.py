@@ -52,10 +52,13 @@ def _add_missing_columns(engine: Engine) -> None:
 
 def init_db() -> None:
     import api.app.models.tables  # noqa: F401
+    from api.app.models.ids import seed_id_counters
 
     engine = get_engine()
     SQLModel.metadata.create_all(engine)
     _add_missing_columns(engine)
+    with engine.begin() as connection:
+        seed_id_counters(connection)
 
 
 def session_scope() -> Session:

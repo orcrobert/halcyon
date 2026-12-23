@@ -26,6 +26,7 @@ import {
   planTakes,
   takeCrossfade,
 } from './takeScheduler'
+import { exportLevels } from './mixState'
 import type { Element, EQBand } from '../types'
 
 function audioBufferToWav(buffer: AudioBuffer): ArrayBuffer {
@@ -505,7 +506,7 @@ export function useAudioEngine() {
   const animateSnapshotRef = useRef<Map<string, { vol: number; pan: number; depth: number }>>(new Map())
   const animateStateRef = useRef<Map<string, { vol: number; pan: number; depth: number; velVol: number; velPan: number; velDepth: number; phasePan: number; phaseDepth: number }>>(new Map())
   const animateCallbackRef = useRef<((values: Map<string, { vol: number; pan: number; depth: number }>) => void) | null>(null)
-  const animateMutedRef = useRef<Set<string>>(new Set())
+  const mutedRef = useRef<Map<string, boolean>>(new Map())
 
   const getContext = useCallback(() => {
     if (!ctxRef.current) {
@@ -613,7 +614,7 @@ export function useAudioEngine() {
       const chain = buildTrackChain(ctx, bus, reverb, {
         eq,
         bands: correctiveBands(el.eq_json ?? undefined),
-        gain: trackGain(vol),
+        gain: (mutedRef.current.get(el.label) ?? el.muted) ? 0 : trackGain(vol),
         pan,
         depth,
       })
@@ -742,9 +743,19 @@ export function useAudioEngine() {
   const setVolume = useCallback((label: string, volume: number) => {
     volumeStateRef.current.set(label, volume)
     const track = tracksRef.current.get(label)
-    if (track) {
+    if (track && !mutedRef.current.get(label)) {
       track.masterGain.gain.setTargetAtTime(trackGain(volume), getContext().currentTime, 0.05)
     }
+  }, [getContext])
+
+  const setMuted = useCallback((label: string, muted: boolean) => {
+    mutedRef.current.set(label, muted)
+    const track = tracksRef.current.get(label)
+    if (!track) return
+    const volume = volumeStateRef.current.get(label)
+      ?? decodedRef.current.find((d) => d.el.label === label)?.el.volume
+      ?? 0
+    track.masterGain.gain.setTargetAtTime(muted ? 0 : trackGain(volume), getContext().currentTime, 0.05)
   }, [getContext])
 
   const setTuning = useCallback((freqHz: number) => {
@@ -902,7 +913,7 @@ export function useAudioEngine() {
         if (!push) continue
 
         const track = tracksRef.current.get(label)
-        if (track && ctx && !animateMutedRef.current.has(label)) {
+        if (track && ctx && !mutedRef.current.get(label)) {
           const t = ctx.currentTime
           track.masterGain.gain.setTargetAtTime(trackGain(s.vol), t, 1.5)
           track.panner.pan.setTargetAtTime(s.pan, t, 1.5)
@@ -928,7 +939,7 @@ export function useAudioEngine() {
       const track = tracksRef.current.get(label)
       if (track && ctx) {
         const t = ctx.currentTime
-        track.masterGain.gain.setTargetAtTime(trackGain(snap.vol), t, 0.08)
+        track.masterGain.gain.setTargetAtTime(mutedRef.current.get(label) ? 0 : trackGain(snap.vol), t, 0.08)
         track.panner.pan.setTargetAtTime(snap.pan, t, 0.08)
         track.dryGain.gain.setTargetAtTime(dryGainFor(snap.depth), t, 0.08)
         track.wetGain.gain.setTargetAtTime(wetGainFor(snap.depth), t, 0.08)
@@ -954,6 +965,7 @@ export function useAudioEngine() {
     decodedRef.current = []
     bufferCacheRef.current.clear()
     volumeStateRef.current.clear()
+    mutedRef.current.clear()
     eqStateRef.current.clear()
     panStateRef.current.clear()
     depthStateRef.current.clear()
@@ -979,6 +991,7 @@ export function useAudioEngine() {
       }
       decodedRef.current = decodedRef.current.filter((d) => d.el.label !== label)
       volumeStateRef.current.delete(label)
+      mutedRef.current.delete(label)
       eqStateRef.current.delete(label)
       panStateRef.current.delete(label)
       depthStateRef.current.delete(label)
@@ -1004,25 +1017,26 @@ export function useAudioEngine() {
 
     for (const item of decodedRef.current) {
       const { el, buffer } = item
-      const liveTrack = tracksRef.current.get(el.label)
-      const eq: EQState = liveTrack ? {
-        low: liveTrack.filters[0].gain.value,
-        mid: liveTrack.filters[1].gain.value,
-        high: liveTrack.filters[2].gain.value,
-      } : buildEQState(el.eq_json ?? undefined)
-
+      const { volume, eq, pan, depth } = exportLevels(
+        el,
+        {
+          muted: mutedRef.current.get(el.label),
+          volume: volumeStateRef.current.get(el.label),
+          eq: eqStateRef.current.get(el.label),
+          pan: panStateRef.current.get(el.label),
+          depth: depthStateRef.current.get(el.label),
+        },
+        buildEQState(el.eq_json ?? undefined),
+      )
       const isEvent = el.playback === 'oneshot'
-      const pan = liveTrack
-        ? (isEvent ? liveTrack.basePan : liveTrack.panner.pan.value)
-        : (el.pan ?? 0)
 
       const rng = mulberry32((EXPORT_SEED ^ el.id) >>> 0)
       const chain = buildTrackChain(offline, limiter, reverb, {
         eq,
         bands: correctiveBands(el.eq_json ?? undefined),
-        gain: liveTrack ? liveTrack.masterGain.gain.value : trackGain(el.volume),
+        gain: trackGain(volume),
         pan,
-        depth: depthStateRef.current.get(el.label) ?? 0,
+        depth,
       })
 
       if (isEvent) {
@@ -1064,9 +1078,5 @@ export function useAudioEngine() {
     URL.revokeObjectURL(url)
   }, [])
 
-  const setAnimateMuted = useCallback((muted: Set<string>) => {
-    animateMutedRef.current = muted
-  }, [])
-
-  return { load, start, pause, setVolume, setEQ, setPan, setDepth, setTuning, setEventInterval, stop, forget, exportMix, getAnalyser, startAnimate, stopAnimate, setAnimateMuted, startBinaural, stopBinaural, setBinauralFreqs }
+  return { load, start, pause, setVolume, setMuted, setEQ, setPan, setDepth, setTuning, setEventInterval, stop, forget, exportMix, getAnalyser, startAnimate, stopAnimate, startBinaural, stopBinaural, setBinauralFreqs }
 }
