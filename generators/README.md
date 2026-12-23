@@ -127,6 +127,12 @@ per host it drifted, and the hosts missing `xformers` crashed on the first
 generation — `audiocraft.modules.transformer` imports it at module load, so the
 failure comes at model load, not at install.
 
+`torch`, `torchvision`, `torchaudio`, `xformers` and `transformers` are pinned
+as one set, built around AudioCraft. Upgrade them together or not at all, and
+test a generation afterwards. CI checks that the pins still resolve, not that
+they generate. Dependabot is told to ignore all five, so its security alerts for
+them are handled by hand.
+
 ### Installing from a private fork
 
 The repository is public, so every install from the git URL works without

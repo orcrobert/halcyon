@@ -34,6 +34,16 @@ jobs:
           cache: pip
       - run: pip install -e ".[dev]"
       - run: pytest
+      - name: Check the AudioCraft pins resolve
+        run: |
+          pip install uv==0.11.26
+          for python in 3.10 3.11; do
+            uv pip compile pyproject.toml ../huggingface/requirements.txt \
+              --extra audiocraft \
+              --python-version "$python" \
+              --python-platform x86_64-manylinux_2_28 \
+              --index-strategy unsafe-best-match > /dev/null
+          done
 
   frontend:
     runs-on: ubuntu-latest
