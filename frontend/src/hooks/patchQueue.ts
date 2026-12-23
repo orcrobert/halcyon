@@ -72,12 +72,8 @@ export function createPatchQueue(send: SendPatch) {
   }
 
   async function flushAll() {
-    await Promise.all(
-      Array.from(entries, ([id, entry]) => {
-        clearTimer(entry)
-        return flush(id)
-      }),
-    )
+    await lock
+    await Promise.all(Array.from(entries.keys(), drain))
   }
 
   async function holdWhile<T>(ids: number[], action: () => Promise<T>): Promise<T> {
