@@ -17,6 +17,7 @@ from api.app.services.decomposer import DEFAULT_ROLE, decompose, refine_element
 from api.app.services.generator import WAKE_TICK_S, generate, wait_until_ready
 from api.app.services.quality import check_results
 from api.app.services.runconfig import resolve_config
+from api.app.services.runs import ANY_RUN, RUNNING, transition
 from api.app.services.stages import (
     PERSISTING_DETAIL,
     REVIEW_DETAIL,
@@ -32,9 +33,25 @@ from mixer.effects.takes import match_take
 
 logger = logging.getLogger(__name__)
 
+class RunSuperseded(Exception):
+    pass
+
+
+def _holds_run(session: Session, atmosphere: Atmosphere) -> bool:
+    return transition(
+        session, atmosphere.id, RUNNING, held_by=session.info.get("run_token", ANY_RUN)
+    )
+
+
+def _require_run(session: Session, atmosphere: Atmosphere) -> None:
+    if not _holds_run(session, atmosphere):
+        raise RunSuperseded
+
+
 def _set_stage(
     session: Session, atmosphere: Atmosphere, stage: str, detail: str | None = None
 ) -> None:
+    _require_run(session, atmosphere)
     atmosphere.status = "generating"
     atmosphere.current_stage = stage
     atmosphere.stage_detail = detail
@@ -45,6 +62,7 @@ def _set_stage(
 
 
 def _set_detail(session: Session, atmosphere: Atmosphere, detail: str) -> None:
+    _require_run(session, atmosphere)
     atmosphere.stage_detail = detail
     atmosphere.updated_at = utcnow()
     session.add(atmosphere)
@@ -60,19 +78,26 @@ def _wake_generator(session: Session, atmosphere: Atmosphere, config) -> None:
     _set_stage(session, atmosphere, "waking", waking_detail(config, "waiting", 0))
 
     started = time.monotonic()
+    stop = threading.Event()
     probing = threading.Thread(
         target=wait_until_ready,
         args=(config.generator_url, on_wait),
+        kwargs={"stop": stop},
         daemon=True,
     )
     probing.start()
 
-    while probing.is_alive():
-        probing.join(WAKE_TICK_S)
-        if not probing.is_alive():
-            break
-        elapsed = int(time.monotonic() - started)
-        _set_detail(session, atmosphere, waking_detail(config, state["status"], elapsed))
+    try:
+        while probing.is_alive():
+            probing.join(WAKE_TICK_S)
+            if not probing.is_alive():
+                break
+            elapsed = int(time.monotonic() - started)
+            _set_detail(
+                session, atmosphere, waking_detail(config, state["status"], elapsed)
+            )
+    finally:
+        stop.set()
 
 
 def _fail(session: Session, atmosphere: Atmosphere, message: str) -> None:
@@ -90,23 +115,32 @@ def _wants_review(atmosphere: Atmosphere) -> bool:
     return bool(preferences is not None and preferences.review_decomposition)
 
 
-def _await_review(
+def _save_plan(
     session: Session,
     atmosphere: Atmosphere,
     decomposed: dict,
     timings: dict[str, float],
 ) -> None:
+    _require_run(session, atmosphere)
     atmosphere.decomposed_json = {
         "atmosphere": decomposed.get("atmosphere"),
         "elements": decomposed["elements"],
     }
     if not atmosphere.title:
         atmosphere.title = decomposed.get("atmosphere")
+    atmosphere.plan_unreviewed = _wants_review(atmosphere)
+    atmosphere.timings_json = dict(timings)
+    atmosphere.updated_at = utcnow()
+    session.add(atmosphere)
+    session.commit()
+
+
+def _await_review(session: Session, atmosphere: Atmosphere) -> None:
+    _require_run(session, atmosphere)
     atmosphere.status = "awaiting_review"
     atmosphere.current_stage = "reviewing"
     atmosphere.stage_detail = REVIEW_DETAIL
     atmosphere.progress = STAGE_PROGRESS["reviewing"]
-    atmosphere.timings_json = timings
     atmosphere.updated_at = utcnow()
     session.add(atmosphere)
     session.commit()
@@ -161,6 +195,7 @@ def _persist(
         _stored_audio(element, wav, sr) for element, wav, sr in zip(valid, wavs, srs)
     ]
 
+    _require_run(session, atmosphere)
     atmosphere.elements.clear()
     session.flush()
 
@@ -466,12 +501,19 @@ def regenerate_element(element_id: int, feedback: str | None = None) -> None:
                 session.rollback()
 
 
-def run_generation(atmosphere_id: int) -> None:
+def run_generation(atmosphere_id: int, run_token: str | None = None) -> None:
     with session_scope() as session:
         atmosphere = session.get(Atmosphere, atmosphere_id)
         if atmosphere is None:
             logger.warning("Atmosphere %s vanished before generation", atmosphere_id)
             return
+
+        if run_token is None:
+            run_token = atmosphere.run_token
+        if atmosphere.status not in RUNNING or atmosphere.run_token != run_token:
+            logger.info("Skipping a stopped run of atmosphere %s", atmosphere_id)
+            return
+        session.info["run_token"] = run_token
 
         config = resolve_config(
             atmosphere.user.preferences, atmosphere.user.generators
@@ -498,10 +540,11 @@ def run_generation(atmosphere_id: int) -> None:
                     style is not None,
                 )
                 timings["decompose_s"] = round(time.perf_counter() - mark, 3)
+                _save_plan(session, atmosphere, decomposed, timings)
 
-                if _wants_review(atmosphere):
-                    _await_review(session, atmosphere, decomposed, timings)
-                    return
+            if atmosphere.plan_unreviewed and _wants_review(atmosphere):
+                _await_review(session, atmosphere)
+                return
 
             mark = time.perf_counter()
             _wake_generator(session, atmosphere, config)
@@ -567,8 +610,13 @@ def run_generation(atmosphere_id: int) -> None:
                 )
                 _discard_atmosphere_files(atmosphere_id)
                 return
-            logger.exception("Generation failed for atmosphere %s", atmosphere_id)
-            try:
-                _fail(session, atmosphere, str(exc) or exc.__class__.__name__)
-            except StaleDataError:
+            if not _holds_run(session, atmosphere):
                 session.rollback()
+                logger.info("Discarded a stopped run of atmosphere %s", atmosphere_id)
+                return
+            logger.error(
+                "Generation failed for atmosphere %s", atmosphere_id, exc_info=exc
+            )
+            if not atmosphere.elements:
+                storage.delete_atmosphere_audio(atmosphere_id)
+            _fail(session, atmosphere, str(exc) or exc.__class__.__name__)

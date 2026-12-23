@@ -416,6 +416,7 @@ class AtmosphereOut(BaseModel):
     current_stage: str | None
     stage_detail: str | None = None
     error: str | None
+    has_plan: bool = False
     created_at: Timestamp
     updated_at: Timestamp
     generated_at: Timestamp | None

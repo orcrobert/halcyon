@@ -143,6 +143,8 @@ class Atmosphere(SQLModel, table=True):
     current_stage: str | None = None
     stage_detail: str | None = None
     error: str | None = None
+    run_token: str | None = None
+    plan_unreviewed: bool | None = None
     decomposed_json: dict[str, Any] | None = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )
