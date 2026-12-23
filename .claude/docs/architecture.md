@@ -295,7 +295,8 @@ Every route needs a bearer token unless noted. Interactive docs are disabled.
 | `POST /api/generators/{id}/activate`, `POST /api/generators/{id}/test` | make active, probe `GET /` |
 | `POST /api/generators/modal` | create a Modal generator and deploy it (202) |
 | `PUT /api/generators/{id}/options`, `POST /api/generators/{id}/deploy` | change options, redeploy (202) |
-| `GET /api/atmospheres`, `POST /api/atmospheres` | history page, start a generation (202) |
+| `GET /api/atmospheres`, `POST /api/atmospheres` | history page, start a generation (202). `GET` takes `q` (title or prompt), `favourite` and `cursor` (`meta.next_cursor`); `page` still works |
+| `PATCH /api/atmospheres/{id}` | set `title` (409 while pending or generating) or `favourite` |
 | `GET /api/atmospheres/{id}`, `DELETE /api/atmospheres/{id}` | poll or open one, delete it with its audio |
 | `POST /api/atmospheres/{id}/regenerate` | a new take as a new atmosphere (202) |
 | `PUT /api/atmospheres/{id}/decomposition` | confirm reviewed layers and queue generation (202) |
