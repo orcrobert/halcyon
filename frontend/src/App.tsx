@@ -12,6 +12,7 @@ import { DeployToast } from './components/DeployToast'
 import { UpdateToast } from './components/UpdateToast'
 import { useAudioEngine, buildEQState, isCanonicalBand, sliderBands, type EQState } from './hooks/useAudioEngine'
 import { useDebouncedPatcher } from './hooks/useDebouncedPatcher'
+import { withEdits } from './hooks/patchQueue'
 import { mixOf, muteChange, sceneTuning, volumeChange } from './hooks/mixState'
 import type { StyleClip } from './hooks/styleClip'
 import {
@@ -135,7 +136,7 @@ function AuthedApp() {
   } = useAudioEngine()
 
 
-  const { enqueue, flushAll, replaceMix, flushAllSync } = useDebouncedPatcher()
+  const { enqueue, flushAll, replaceMix, markEdits, editsSince, recordMix, flushAllSync } = useDebouncedPatcher()
 
   const labelToId = useMemo(() => {
     const map = new Map<string, number>()
@@ -198,8 +199,10 @@ function AuthedApp() {
         await new Promise((r) => setTimeout(r, 1500))
         if (controller.signal.aborted) return
 
-        const latest = await getAtmosphereSteadily(atmosphereId, { signal: controller.signal })
+        const since = markEdits()
+        const fetched = await getAtmosphereSteadily(atmosphereId, { signal: controller.signal })
         if (controller.signal.aborted) return
+        const latest = withEdits(fetched, editsSince(since))
         setAtmosphere((prev) => reconcileAtmosphere(prev, latest))
 
         const busy = (latest.elements ?? []).filter((e) => e.status === 'regenerating')
@@ -220,7 +223,7 @@ function AuthedApp() {
       if (controller.signal.aborted) return
       setActionError(err instanceof Error ? err.message : 'Regeneration failed.')
     }
-  }, [loadAtmosphereIntoEngine, pause])
+  }, [loadAtmosphereIntoEngine, pause, markEdits, editsSince])
 
   const activatePollFor = useCallback(async (id: number) => {
     pollAbortRef.current?.abort()
@@ -387,14 +390,16 @@ function AuthedApp() {
     if (!atmosphere) return
     setActionError(null)
     try {
+      const since = markEdits()
       const updated = await dismissQuality(atmosphere.id)
-      setAtmosphere((prev) => reconcileAtmosphere(prev, updated))
+      const latest = withEdits(updated, editsSince(since))
+      setAtmosphere((prev) => reconcileAtmosphere(prev, latest))
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not save your choice.')
       return
     }
     for (const element of rerender) await handleRegenerateElement(element, '')
-  }, [atmosphere, handleRegenerateElement])
+  }, [atmosphere, handleRegenerateElement, markEdits, editsSince])
 
   const handleDeleteElement = useCallback(async (element: Element) => {
     setActionError(null)
@@ -622,8 +627,9 @@ function AuthedApp() {
     for (const element of elements) {
       applyMix(element)
       patchElement(element.id, mixOf(element))
+      recordMix(element.id, mixOf(element))
     }
-  }, [applyMix, patchElement])
+  }, [applyMix, patchElement, recordMix])
 
   const resetMix = useCallback(async (
     atmosphereId: number,
