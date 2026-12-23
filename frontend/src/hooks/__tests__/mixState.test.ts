@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isSilent, muteChange, sceneTuning, volumeChange } from '../mixState'
+import { exportLevels, isSilent, muteChange, sceneTuning, volumeChange } from '../mixState'
 
 describe('sceneTuning', () => {
   it('reads the stored tuning of the scene', () => {
@@ -39,5 +39,26 @@ describe('mute', () => {
     expect(volumeChange(layer(true, 0), 0.3)).toEqual({ volume: 0.3, muted: false })
     expect(volumeChange(layer(true, 0.5), 0)).toEqual({ volume: 0 })
     expect(volumeChange(layer(false, 0.5), 0.3)).toEqual({ volume: 0.3 })
+  })
+})
+
+describe('exportLevels', () => {
+  const stored = { muted: false, volume: 0.8, pan: 0.2 }
+  const flat = { low: 0, mid: 0, high: 0 }
+
+  it('takes what the user set over what was loaded', () => {
+    const intended = { volume: 0.3, pan: -0.5, depth: 0.7, eq: { low: 4, mid: 0, high: -2 } }
+
+    expect(exportLevels(stored, intended, flat)).toEqual(intended)
+  })
+
+  it('falls back to the loaded layer', () => {
+    expect(exportLevels(stored, {}, flat)).toEqual({ volume: 0.8, pan: 0.2, depth: 0, eq: flat })
+  })
+
+  it('silences a muted layer', () => {
+    expect(exportLevels(stored, { muted: true, volume: 0.3 }, flat).volume).toBe(0)
+    expect(exportLevels({ ...stored, muted: true }, {}, flat).volume).toBe(0)
+    expect(exportLevels({ ...stored, muted: true }, { muted: false }, flat).volume).toBe(0.8)
   })
 })

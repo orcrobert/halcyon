@@ -26,6 +26,7 @@ import {
   planTakes,
   takeCrossfade,
 } from './takeScheduler'
+import { exportLevels } from './mixState'
 import type { Element, EQBand } from '../types'
 
 function audioBufferToWav(buffer: AudioBuffer): ArrayBuffer {
@@ -1016,25 +1017,26 @@ export function useAudioEngine() {
 
     for (const item of decodedRef.current) {
       const { el, buffer } = item
-      const liveTrack = tracksRef.current.get(el.label)
-      const eq: EQState = liveTrack ? {
-        low: liveTrack.filters[0].gain.value,
-        mid: liveTrack.filters[1].gain.value,
-        high: liveTrack.filters[2].gain.value,
-      } : buildEQState(el.eq_json ?? undefined)
-
+      const { volume, eq, pan, depth } = exportLevels(
+        el,
+        {
+          muted: mutedRef.current.get(el.label),
+          volume: volumeStateRef.current.get(el.label),
+          eq: eqStateRef.current.get(el.label),
+          pan: panStateRef.current.get(el.label),
+          depth: depthStateRef.current.get(el.label),
+        },
+        buildEQState(el.eq_json ?? undefined),
+      )
       const isEvent = el.playback === 'oneshot'
-      const pan = liveTrack
-        ? (isEvent ? liveTrack.basePan : liveTrack.panner.pan.value)
-        : (el.pan ?? 0)
 
       const rng = mulberry32((EXPORT_SEED ^ el.id) >>> 0)
       const chain = buildTrackChain(offline, limiter, reverb, {
         eq,
         bands: correctiveBands(el.eq_json ?? undefined),
-        gain: liveTrack ? liveTrack.masterGain.gain.value : trackGain(el.volume),
+        gain: trackGain(volume),
         pan,
-        depth: depthStateRef.current.get(el.label) ?? 0,
+        depth,
       })
 
       if (isEvent) {

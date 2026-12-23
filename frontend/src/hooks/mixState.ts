@@ -1,3 +1,4 @@
+import type { EQState } from './useAudioEngine'
 import type { Element, ElementMixUpdate } from '../types'
 
 export const DEFAULT_TUNING_HZ = 440
@@ -22,4 +23,25 @@ export function muteChange(element: LayerLevel, muted: boolean): ElementMixUpdat
 
 export function volumeChange(element: Pick<Element, 'muted'>, volume: number): ElementMixUpdate {
   return element.muted && volume > 0 ? { volume, muted: false } : { volume }
+}
+
+export interface IntendedMix {
+  muted?: boolean
+  volume?: number
+  eq?: EQState
+  pan?: number
+  depth?: number
+}
+
+export function exportLevels(
+  element: Pick<Element, 'muted' | 'volume' | 'pan'>,
+  intended: IntendedMix,
+  storedEQ: EQState,
+) {
+  return {
+    volume: (intended.muted ?? element.muted) ? 0 : (intended.volume ?? element.volume),
+    eq: intended.eq ?? storedEQ,
+    pan: intended.pan ?? element.pan ?? 0,
+    depth: intended.depth ?? 0,
+  }
 }

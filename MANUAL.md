@@ -216,7 +216,8 @@ For the whole scene:
   presets).
 - **Animate**: slow autonomous drift of pan, volume and depth.
 - **Export**: render 30 s, 1, 2 or 5 minutes of the current mix to a WAV. The
-  same length always renders the same file.
+  same length always renders the same file. It uses the levels you set, also
+  while paused; the drift of Animate is not rendered.
 - **Take another**: generate the scene again as a *new* soundscape from the
   layers you have now, leaving this one untouched.
 - **Quality warnings**: clips flagged for clipping, bursts, dropouts, harshness
