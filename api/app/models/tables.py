@@ -5,6 +5,7 @@ from sqlalchemy import JSON, Column, DateTime, UniqueConstraint
 from sqlmodel import Field, Relationship, SQLModel
 
 from api.app.config import DEFAULT_DURATION_S
+from api.app.models.ids import never_reuse_ids
 
 
 def utcnow() -> datetime:
@@ -212,3 +213,6 @@ class Element(SQLModel, table=True):
     )
 
     atmosphere: Atmosphere = Relationship(back_populates="elements")
+
+
+never_reuse_ids(User, GeneratorProfile, Atmosphere, Element)

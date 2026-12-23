@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import soundfile as sf
+from sqlalchemy.orm.exc import ObjectDeletedError, StaleDataError
 from sqlmodel import Session
 
 from api.app.config import DEFAULT_DURATION_S
@@ -301,6 +302,11 @@ def _apply_mix(element: Element, payload: dict, regenerated: bool) -> None:
     element.original_eq_json = eq_json
 
 
+def _discard_atmosphere_files(atmosphere_id: int) -> None:
+    storage.delete_atmosphere_audio(atmosphere_id)
+    storage.delete_style(atmosphere_id)
+
+
 def regenerate_element(element_id: int, feedback: str | None = None) -> None:
     with session_scope() as session:
         element = session.get(Element, element_id)
@@ -309,6 +315,8 @@ def regenerate_element(element_id: int, feedback: str | None = None) -> None:
             return
 
         atmosphere = element.atmosphere
+        atmosphere_id = atmosphere.id
+        position = element.position
         config = resolve_config(
             atmosphere.user.preferences, atmosphere.user.generators
         )
@@ -359,6 +367,7 @@ def regenerate_element(element_id: int, feedback: str | None = None) -> None:
                 timings["audio_s"] = round(_clip_seconds(fresh), 3)
 
                 mark = time.perf_counter()
+                session.expire(atmosphere, ["elements"])
                 jobs: list[tuple[Element, dict]] = []
                 for row in atmosphere.elements:
                     if row.id == element.id:
@@ -378,9 +387,11 @@ def regenerate_element(element_id: int, feedback: str | None = None) -> None:
                 owners = {id(payload): row for row, payload in jobs}
                 valid, wavs, srs = analyze([payload for _, payload in jobs])
 
+                session.expire(atmosphere, ["elements"])
                 mixed = [
                     (owners[id(payload)], payload, wav, sr)
                     for payload, wav, sr in zip(valid, wavs, srs)
+                    if owners[id(payload)] in atmosphere.elements
                 ]
                 if not any(row.id == element.id for row, _, _, _ in mixed):
                     raise ValueError("No usable audio came back from the generator")
@@ -437,13 +448,22 @@ def regenerate_element(element_id: int, feedback: str | None = None) -> None:
                 session.add(atmosphere)
                 session.commit()
         except Exception as exc:
-            logger.exception("Regeneration failed for element %s", element_id)
             session.rollback()
             element = session.get(Element, element_id)
-            if element is not None:
+            if element is None:
+                logger.info("Element %s was deleted during regeneration", element_id)
+                if session.get(Atmosphere, atmosphere_id) is None:
+                    _discard_atmosphere_files(atmosphere_id)
+                else:
+                    storage.delete_position_audio(atmosphere_id, position)
+                return
+            logger.exception("Regeneration failed for element %s", element_id)
+            try:
                 _mark_element(
                     session, element, "failed", str(exc) or exc.__class__.__name__
                 )
+            except (ObjectDeletedError, StaleDataError):
+                session.rollback()
 
 
 def run_generation(atmosphere_id: int) -> None:
@@ -539,8 +559,16 @@ def run_generation(atmosphere_id: int) -> None:
 
                 _persist(session, atmosphere, valid, wavs, srs, timings, started)
         except Exception as exc:
-            logger.exception("Generation failed for atmosphere %s", atmosphere_id)
             session.rollback()
             atmosphere = session.get(Atmosphere, atmosphere_id)
-            if atmosphere is not None:
+            if atmosphere is None:
+                logger.info(
+                    "Atmosphere %s was deleted during generation", atmosphere_id
+                )
+                _discard_atmosphere_files(atmosphere_id)
+                return
+            logger.exception("Generation failed for atmosphere %s", atmosphere_id)
+            try:
                 _fail(session, atmosphere, str(exc) or exc.__class__.__name__)
+            except StaleDataError:
+                session.rollback()

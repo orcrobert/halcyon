@@ -19,6 +19,9 @@ Applies to `api/` and `scripts/`. The cross-cutting rules in `AGENTS.md` still h
   boot `db.py` `_add_missing_columns` adds new columns to existing tables, and
   it only adds nullable ones. A new column on an existing table must be
   nullable (`Optional`, default `None`) or it never reaches a live database.
+- **Ids are never reused** for users, generators, atmospheres and elements:
+  `models/ids.py` allocates them from `id_counters`, so insert those through the
+  ORM. A background job whose row was deleted stops and removes its files.
 - Tests: `pytest api/tests`. The autouse `awake_generator` fixture stubs the
   generator readiness probe.
 

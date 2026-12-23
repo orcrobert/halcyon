@@ -7,7 +7,9 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 
+from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import select
 
 from api.app.config import settings
@@ -57,7 +59,7 @@ def _clean(text: str) -> str:
 
 
 def _write_log(profile_id: int, log: str) -> None:
-    with session_scope() as session:
+    with suppress(StaleDataError), session_scope() as session:
         profile = session.get(GeneratorProfile, profile_id)
         if profile is None:
             return
@@ -67,7 +69,7 @@ def _write_log(profile_id: int, log: str) -> None:
 
 
 def _fail(profile_id: int, message: str, log: str | None = None) -> None:
-    with session_scope() as session:
+    with suppress(StaleDataError), session_scope() as session:
         profile = session.get(GeneratorProfile, profile_id)
         if profile is None:
             return
@@ -82,7 +84,7 @@ def _fail(profile_id: int, message: str, log: str | None = None) -> None:
 
 def _succeed(profile_id: int, snapshot: dict, log: str) -> None:
     urls = URL_PATTERN.findall(log)
-    with session_scope() as session:
+    with suppress(StaleDataError), session_scope() as session:
         profile = session.get(GeneratorProfile, profile_id)
         if profile is None:
             return

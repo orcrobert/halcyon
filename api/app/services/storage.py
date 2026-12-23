@@ -46,6 +46,11 @@ def delete_take_audio(takes: list[dict] | None, keep: set[str] | None = None) ->
             delete_element_audio(path)
 
 
+def delete_position_audio(atmosphere_id: int, position: int) -> None:
+    for path in atmosphere_dir(atmosphere_id).glob(f"{position:02d}_*.wav"):
+        path.unlink(missing_ok=True)
+
+
 def delete_atmosphere_audio(atmosphere_id: int) -> None:
     shutil.rmtree(atmosphere_dir(atmosphere_id), ignore_errors=True)
 
