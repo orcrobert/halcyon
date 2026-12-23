@@ -205,8 +205,15 @@ On the dashboard every layer is a strip:
 - **Regenerate** (↻): say what you did not like and the layer is rewritten and
   generated again; leave the note empty to roll the same prompt again. It runs
   in the background and the strip comes back when it is done.
+- **Duplicate**: an immediate copy with the same audio, takes and mix, named
+  "Rain 2" and so on. A looping copy starts part way into the loop so the two do
+  not simply add up.
 - **Delete** (trash, click twice): permanent, the row and its WAV are gone. The
-  last layer cannot be deleted.
+  last layer with audio cannot be deleted.
+- **Add layer** (below the strips): describe one sound. The language model turns
+  it into a layer, it is generated in the background and the mix is rebalanced.
+  A scene holds at most 12 layers. If it fails, **Regenerate** tries again and
+  **Delete** removes it.
 
 For the whole scene:
 
