@@ -55,9 +55,11 @@ def test_the_api_surface_is_the_documented_one(client):
         "/api/atmospheres/{atmosphere_id}/decomposition",
         "/api/atmospheres/{atmosphere_id}/decomposition/revise",
         "/api/atmospheres/{atmosphere_id}/quality/dismiss",
+        "/api/atmospheres/{atmosphere_id}/elements",
         "/api/elements/{element_id}",
         "/api/elements/{element_id}/reset",
         "/api/elements/{element_id}/regenerate",
+        "/api/elements/{element_id}/duplicate",
         "/api/elements/{element_id}/audio",
     }
 
@@ -151,3 +153,19 @@ def test_frontend_route_does_not_serve_files_outside_the_build(tmp_path, monkeyp
         ):
             response = test_client.get(path)
             assert "do-not-leak" not in response.text, path
+
+
+def test_init_db_adds_the_loop_phase_column_to_existing_layers(client, auth, ready_atmosphere):
+    from sqlalchemy import inspect, text
+
+    from api.app.db import get_engine, init_db
+
+    engine = get_engine()
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE elements DROP COLUMN loop_phase"))
+
+    init_db()
+
+    assert "loop_phase" in {c["name"] for c in inspect(engine).get_columns("elements")}
+    body = client.get(f"/api/atmospheres/{ready_atmosphere}", headers=auth).json()
+    assert [e["loop_phase"] for e in body["data"]["elements"]] == [0.0, 0.0]
