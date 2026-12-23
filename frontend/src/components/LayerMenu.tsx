@@ -7,14 +7,15 @@ interface Props {
   deletable: boolean
   onRegenerate: () => void
   onDelete: () => void
+  onDuplicate?: () => void
   onFrequency?: () => void
   onClose: () => void
 }
 
 const MENU_W = 208
-const MENU_H = 190
+const MENU_H = 225
 
-export function LayerMenu({ open, anchorRef, deletable, onRegenerate, onDelete, onFrequency, onClose }: Props) {
+export function LayerMenu({ open, anchorRef, deletable, onRegenerate, onDelete, onDuplicate, onFrequency, onClose }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x: 0, y: 0 })
   const [visible, setVisible] = useState(false)
@@ -130,6 +131,21 @@ export function LayerMenu({ open, anchorRef, deletable, onRegenerate, onDelete, 
             </svg>
             Regenerate
           </button>
+
+          {onDuplicate && (
+            <button
+              onClick={() => { onClose(); onDuplicate() }}
+              style={{ ...rowStyle, color: 'var(--color-ink-soft)' }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'color-mix(in srgb, var(--color-accent) 12%, transparent)' }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+            >
+              <svg className="stroke-accent-bright" width="13" height="13" viewBox="0 0 24 24" fill="none" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                <rect x="9" y="9" width="12" height="12" rx="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              Duplicate
+            </button>
+          )}
 
           {onFrequency && (
             <button
