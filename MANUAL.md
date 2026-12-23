@@ -191,7 +191,11 @@ Details in
    keeps it in history.
 5. **Wait.** The loading screen names each stage: decomposing, waking the
    generator (a Modal cold start takes a minute or two), generating, mixing,
-   saving.
+   saving. **Cancel generation** stops the run; a request already sent to the
+   model or generator may still finish in the background and is discarded.
+6. **Retry** a failed or cancelled soundscape from that screen or from History.
+   It reuses the layer plan but generates all audio again. If the plan itself
+   seems to be the problem, choose **Retry with a new plan**.
 
 ### 5.2 Mixing it
 
@@ -259,7 +263,8 @@ see [`.claude/AUDIT.md`](.claude/AUDIT.md).
 | Generation fails after several minutes | the generator took longer than the 300 s request budget | shorter length, fewer layers, or a faster GPU |
 | Fails immediately with a key error | no key for the chosen provider | add one in Account → Language model, or switch to Ollama |
 | *… is disabled on this server* / *… needs the `claude` command* | CLI provider without `DECOMPOSER_ALLOW_CLI=true`, or no CLI installed | [CLI setup](SELF_HOSTING.md#language-models-through-a-cli) |
-| Failed with "interrupted by a server restart" | the API restarted mid-generation | generate again; nothing is left stranded |
+| Failed with "interrupted by a server restart" | the API restarted mid-generation | **Retry** it |
+| A retry stays *queued* | the worker is still waiting on an earlier request, possibly a cancelled one | wait; a generator request gives up after 300 s |
 | Fails at *decomposing* with a message about the layers | the model returned malformed or empty layers | try a clearer prompt or a larger model |
 | Creating fails with 422 | the style clip is too short, too long, too large or not audio | crop 1.5–4.5 s and try again |
 | Every generation fails at the mix stage in Docker | `/tmp` not writable | run with `--tmpfs /tmp` (compose already does) |
