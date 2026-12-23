@@ -11,6 +11,7 @@ import { DeployToast } from './components/DeployToast'
 import { UpdateToast } from './components/UpdateToast'
 import { useAudioEngine, isCanonicalBand, sliderBands, type EQState } from './hooks/useAudioEngine'
 import { useDebouncedPatcher } from './hooks/useDebouncedPatcher'
+import { sceneTuning } from './hooks/mixState'
 import type { StyleClip } from './hooks/styleClip'
 import {
   confirmDecomposition,
@@ -152,6 +153,7 @@ function AuthedApp() {
 
   const loadAtmosphereIntoEngine = useCallback(async (a: Atmosphere) => {
     if (!a.elements) return
+    setTuning(sceneTuning(a.elements))
     await load(a.elements)
     for (const el of a.elements) {
       setVolume(el.label, el.volume)
@@ -161,7 +163,7 @@ function AuthedApp() {
         setEventInterval(el.label, el.interval_min_s, el.interval_max_s)
       }
     }
-  }, [load, setVolume, setPan, setDepth, setEventInterval])
+  }, [load, setTuning, setVolume, setPan, setDepth, setEventInterval])
 
   const activatePollFor = useCallback(async (id: number) => {
     pollAbortRef.current?.abort()
@@ -454,6 +456,11 @@ function AuthedApp() {
     for (const id of elementIds) {
       enqueue(id, { tuning_hz })
     }
+    setAtmosphere((prev) =>
+      prev?.elements?.some((e) => e.tuning_hz !== tuning_hz)
+        ? { ...prev, elements: prev.elements.map((e) => ({ ...e, tuning_hz })) }
+        : prev,
+    )
   }, [setTuning, enqueue, elementIds])
 
   const handleBinauralToggle = useCallback(() => {

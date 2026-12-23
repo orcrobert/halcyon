@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import type { Atmosphere, Element } from '../types'
 import type { EQState } from '../hooks/useAudioEngine'
+import { sceneTuning } from '../hooks/mixState'
 import { TrackStrip } from './TrackStrip'
 import { Visualizer } from './Visualizer'
 import { TuningControl } from './TuningControl'
@@ -248,7 +249,7 @@ export function DashboardView({
     <div className="min-h-screen flex flex-col bg-bg">
       <TuningControl
         onTuningChange={onTuningChange}
-        initialFreq={session.elements?.[0]?.tuning_hz ?? 440}
+        initialFreq={sceneTuning(session.elements)}
       />
 
       <header className="flex items-center justify-between border-b border-line-soft" style={{ padding: isMobile ? '12px 16px' : '18px 32px', gap: 12 }}>
