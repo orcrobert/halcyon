@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { listAtmospheres, deleteAtmosphere } from '../api/atmospheres'
+import { listAtmospheres, deleteAtmosphere, retryAtmosphere } from '../api/atmospheres'
+import { extractErrors } from '../api/errors'
 import type { Atmosphere } from '../types'
 import { resolveStage } from '../stages'
 
@@ -129,6 +130,15 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere }: Props) {
     } catch (e) {
       setItems(prev)
       setError(e instanceof Error ? e.message : 'Delete failed')
+    }
+  }
+
+  async function handleRetry(id: number) {
+    try {
+      await retryAtmosphere(id)
+      onOpenAtmosphere(id)
+    } catch (e) {
+      setError(extractErrors(e).message)
     }
   }
 
@@ -265,6 +275,7 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere }: Props) {
                     atmosphere={a}
                     confirming={confirmingDelete === a.id}
                     onOpen={() => onOpenAtmosphere(a.id)}
+                    onRetry={() => handleRetry(a.id)}
                     onRequestDelete={() => setConfirmingDelete(a.id)}
                     onCancelDelete={() => setConfirmingDelete(null)}
                     onConfirmDelete={() => handleDelete(a.id)}
@@ -292,16 +303,19 @@ interface RowProps {
   atmosphere: Atmosphere
   confirming: boolean
   onOpen: () => void
+  onRetry: () => Promise<void>
   onRequestDelete: () => void
   onCancelDelete: () => void
   onConfirmDelete: () => void
 }
 
-function HistoryRow({ atmosphere: a, confirming, onOpen, onRequestDelete, onCancelDelete, onConfirmDelete }: RowProps) {
+function HistoryRow({ atmosphere: a, confirming, onOpen, onRetry, onRequestDelete, onCancelDelete, onConfirmDelete }: RowProps) {
+  const [retrying, setRetrying] = useState(false)
   const isReady = a.status === 'ready'
   const isFailed = a.status === 'failed'
   const isWorking = a.status === 'pending' || a.status === 'generating'
   const isReviewing = a.status === 'awaiting_review'
+  const isCancelled = a.status === 'cancelled'
 
   if (confirming) {
     return (
@@ -373,8 +387,7 @@ function HistoryRow({ atmosphere: a, confirming, onOpen, onRequestDelete, onCanc
     >
       <button
         onClick={onOpen}
-        disabled={isFailed}
-        className="w-full text-left disabled:cursor-not-allowed flex items-start gap-3"
+        className="w-full text-left flex items-start gap-3"
       >
         <div
           className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center mt-0.5"
@@ -393,6 +406,8 @@ function HistoryRow({ atmosphere: a, confirming, onOpen, onRequestDelete, onCanc
               <line x1="12" y1="8" x2="12" y2="12" />
               <line x1="12" y1="16" x2="12.01" y2="16" />
             </svg>
+          ) : isCancelled ? (
+            <span className="w-2.5 h-0.5 rounded-full bg-ink-faint" />
           ) : (
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-accent-bright">
               <path d="M9 18V5l12-2v13" />
@@ -413,11 +428,28 @@ function HistoryRow({ atmosphere: a, confirming, onOpen, onRequestDelete, onCanc
             })}
             {isReady && a.timings?.total_s != null && ` · built in ${formatBuild(a.timings.total_s)}`}
             {isFailed && (a.error ?? 'Failed')}
+            {isCancelled && 'Cancelled'}
             {isReviewing && 'Awaiting review · click to open'}
             {isWorking && (a.status === 'generating' ? `Generating · ${resolveStage(a).label.toLowerCase()}` : 'Queued · click to follow')}
           </div>
         </div>
       </button>
+
+      {(isFailed || isCancelled) && (
+        <button
+          onClick={async () => {
+            setRetrying(true)
+            await onRetry()
+            setRetrying(false)
+          }}
+          disabled={retrying}
+          aria-label={`Retry ${a.title ?? a.prompt}`}
+          className="text-[11px] text-accent-bright hover:text-accent-pale transition disabled:opacity-50"
+          style={{ marginLeft: 48, marginTop: 4, padding: '2px 0' }}
+        >
+          {retrying ? 'Retrying…' : 'Retry'}
+        </button>
+      )}
 
       <button
         onClick={(e) => { e.stopPropagation(); onRequestDelete() }}

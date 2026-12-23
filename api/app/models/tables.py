@@ -145,6 +145,9 @@ class Atmosphere(SQLModel, table=True):
     error: str | None = None
     run_token: str | None = None
     plan_unreviewed: bool | None = None
+    queued_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
     decomposed_json: dict[str, Any] | None = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )

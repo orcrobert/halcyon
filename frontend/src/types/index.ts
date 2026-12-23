@@ -94,7 +94,7 @@ export interface Element {
   takes: ElementTake[]
 }
 
-export type AtmosphereStatus = 'pending' | 'generating' | 'awaiting_review' | 'ready' | 'failed'
+export type AtmosphereStatus = 'pending' | 'generating' | 'awaiting_review' | 'ready' | 'failed' | 'cancelled'
 
 export type LayerRole = 'bed' | 'texture' | 'event'
 
@@ -145,6 +145,8 @@ export interface Atmosphere {
   current_stage: string | null
   stage_detail: string | null
   error: string | null
+  has_plan: boolean
+  started_at: string
   generated_at: string | null
   created_at: string
   updated_at: string

@@ -106,6 +106,8 @@ def test_a_retry_reuses_the_plan_without_asking_the_llm_again(client, auth, llm,
     assert (queued["status"], queued["error"], queued["progress"]) == ("pending", None, 0)
     assert queued["current_stage"] is None
     assert queued["duration_s"] == 20
+    assert queued["created_at"] == failed["created_at"]
+    assert queued["started_at"] > failed["started_at"]
     assert queued["style"]["name"] == "clip"
 
     run_latest(client)
@@ -464,13 +466,13 @@ def test_init_db_adds_the_run_columns_to_existing_atmospheres(client, auth, stub
     atmosphere_id = create(client, auth)
     engine = get_engine()
     with engine.begin() as connection:
-        for column in ("run_token", "plan_unreviewed"):
+        for column in ("run_token", "plan_unreviewed", "queued_at"):
             connection.execute(text(f"ALTER TABLE atmospheres DROP COLUMN {column}"))
 
     init_db()
 
     columns = {c["name"] for c in inspect(engine).get_columns("atmospheres")}
-    assert {"run_token", "plan_unreviewed"} <= columns
+    assert {"run_token", "plan_unreviewed", "queued_at"} <= columns
     assert cancel(client, auth, atmosphere_id).status_code == 200
     assert retry(client, auth, atmosphere_id).status_code == 202
 

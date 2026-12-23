@@ -44,6 +44,15 @@ export function resolveStage(a: Source): StageView {
     }
   }
 
+  if (a.status === 'cancelled') {
+    return {
+      index: STAGES.length,
+      label: 'Cancelled',
+      detail: 'Generation was cancelled',
+      settled: true,
+    }
+  }
+
   if (a.status === 'awaiting_review') {
     const index = STAGES.findIndex((s) => s.key === 'decomposing')
     return {
