@@ -82,6 +82,20 @@ def test_init_db_backfills_columns_added_after_first_boot(client):
     }
 
 
+def test_init_db_adds_the_muted_column_to_existing_layers(client):
+    from sqlalchemy import inspect, text
+
+    from api.app.db import get_engine, init_db
+
+    engine = get_engine()
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE elements DROP COLUMN muted"))
+
+    init_db()
+
+    assert "muted" in {c["name"] for c in inspect(engine).get_columns("elements")}
+
+
 def test_frontend_build_is_served_at_the_root(tmp_path, monkeypatch):
     from api.app.config import settings
     from api.app.main import mount_frontend

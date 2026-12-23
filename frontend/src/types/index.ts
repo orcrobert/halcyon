@@ -82,6 +82,7 @@ export interface Element {
   pan: number
   depth: number
   tuning_hz: number
+  muted: boolean
   eq_json: EQBand[] | null
   original: {
     volume: number
@@ -167,6 +168,7 @@ export type ElementMixUpdate = Partial<{
   pan: number
   depth: number
   tuning_hz: number
+  muted: boolean
   interval_min_s: number
   interval_max_s: number
   eq_json: EQBand[]

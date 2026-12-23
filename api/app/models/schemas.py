@@ -305,6 +305,7 @@ class ElementOut(BaseModel):
     pan: float
     depth: float
     tuning_hz: float
+    muted: bool
     eq_json: list[dict[str, Any]] | None
     original: ElementOriginal
     audio_url: str | None
@@ -316,6 +317,7 @@ class ElementMixUpdate(BaseModel):
     pan: float | None = Field(default=None, ge=-1, le=1)
     depth: float | None = Field(default=None, ge=0, le=1)
     tuning_hz: float | None = Field(default=None, ge=200, le=800)
+    muted: bool | None = None
     interval_min_s: float | None = Field(
         default=None, ge=MIN_INTERVAL_S, le=MAX_INTERVAL_S
     )

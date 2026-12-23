@@ -11,7 +11,7 @@ import { DeployToast } from './components/DeployToast'
 import { UpdateToast } from './components/UpdateToast'
 import { useAudioEngine, isCanonicalBand, sliderBands, type EQState } from './hooks/useAudioEngine'
 import { useDebouncedPatcher } from './hooks/useDebouncedPatcher'
-import { sceneTuning } from './hooks/mixState'
+import { muteChange, sceneTuning, volumeChange } from './hooks/mixState'
 import type { StyleClip } from './hooks/styleClip'
 import {
   confirmDecomposition,
@@ -24,7 +24,7 @@ import {
   reviseDecomposition,
 } from './api/atmospheres'
 import { deleteElement, regenerateElement } from './api/elements'
-import type { Atmosphere, DecompositionElement, EQBand, Element } from './types'
+import type { Atmosphere, DecompositionElement, EQBand, Element, ElementMixUpdate } from './types'
 import { getSettings } from './api/settings'
 import { DEFAULT_THEME, applyTheme, storeTheme } from './themes'
 import { applyReduceBlur, storeReduceBlur } from './effects'
@@ -117,9 +117,9 @@ function AuthedApp() {
   const playingRef = useRef(false)
 
   const {
-    load, start, pause, setVolume, setEQ, setPan, setDepth,
+    load, start, pause, setVolume, setMuted, setEQ, setPan, setDepth,
     setTuning, setEventInterval, stop, forget, exportMix, getAnalyser,
-    startAnimate, stopAnimate, setAnimateMuted,
+    startAnimate, stopAnimate,
     startBinaural, stopBinaural, setBinauralFreqs,
   } = useAudioEngine()
 
@@ -130,6 +130,14 @@ function AuthedApp() {
     const map = new Map<string, number>()
     for (const el of atmosphere?.elements ?? []) {
       map.set(el.label, el.id)
+    }
+    return map
+  }, [atmosphere])
+
+  const labelToElement = useMemo(() => {
+    const map = new Map<string, Element>()
+    for (const el of atmosphere?.elements ?? []) {
+      map.set(el.label, el)
     }
     return map
   }, [atmosphere])
@@ -157,13 +165,14 @@ function AuthedApp() {
     await load(a.elements)
     for (const el of a.elements) {
       setVolume(el.label, el.volume)
+      setMuted(el.label, el.muted)
       setPan(el.label, el.pan)
       setDepth(el.label, el.depth)
       if (el.playback === 'oneshot' && el.interval_min_s !== null && el.interval_max_s !== null) {
         setEventInterval(el.label, el.interval_min_s, el.interval_max_s)
       }
     }
-  }, [load, setTuning, setVolume, setPan, setDepth, setEventInterval])
+  }, [load, setTuning, setVolume, setMuted, setPan, setDepth, setEventInterval])
 
   const activatePollFor = useCallback(async (id: number) => {
     pollAbortRef.current?.abort()
@@ -418,11 +427,31 @@ function AuthedApp() {
     activatePollFor(id)
   }, [stop, flushAll, activatePollFor])
 
+  const applyLevel = useCallback((element: Element, changes: ElementMixUpdate) => {
+    if (changes.volume !== undefined) setVolume(element.label, changes.volume)
+    if (changes.muted !== undefined) setMuted(element.label, changes.muted)
+    enqueue(element.id, changes)
+    setAtmosphere((prev) =>
+      prev
+        ? {
+            ...prev,
+            elements: (prev.elements ?? []).map((e) =>
+              e.id === element.id ? { ...e, ...changes } : e,
+            ),
+          }
+        : prev,
+    )
+  }, [setVolume, setMuted, enqueue])
+
   const handleVolumeChange = useCallback((label: string, volume: number) => {
-    setVolume(label, volume)
-    const id = labelToId.get(label)
-    if (id !== undefined) enqueue(id, { volume })
-  }, [setVolume, enqueue, labelToId])
+    const element = labelToElement.get(label)
+    if (element) applyLevel(element, volumeChange(element, volume))
+  }, [applyLevel, labelToElement])
+
+  const handleMuteChange = useCallback((label: string, muted: boolean) => {
+    const element = labelToElement.get(label)
+    if (element) applyLevel(element, muteChange(element, muted))
+  }, [applyLevel, labelToElement])
 
   const handleEQChange = useCallback((label: string, eq: EQState) => {
     setEQ(label, eq)
@@ -555,6 +584,7 @@ function AuthedApp() {
           getAnalyser={getAnalyser}
           onPlayPause={handlePlayPause}
           onVolumeChange={handleVolumeChange}
+          onMuteChange={handleMuteChange}
           onEQChange={handleEQChange}
           onPanChange={handlePanChange}
           onDepthChange={handleDepthChange}
@@ -570,7 +600,6 @@ function AuthedApp() {
           onDismissActionError={() => setActionError(null)}
           onStartAnimate={startAnimate}
           onStopAnimate={stopAnimate}
-          onSetAnimateMuted={setAnimateMuted}
           binauralActive={binauralActive}
           binauralBeatHz={binauralBeatHz}
           binauralLeftHz={binauralLeftHz}

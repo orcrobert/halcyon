@@ -46,7 +46,7 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
   const driftAngle = (blobSeed % 360) * (Math.PI / 180)
   const driftX = Math.cos(driftAngle) * 12
   const driftY = Math.sin(driftAngle) * 12
-  const [volume, setVolume] = useState(element.volume)
+  const volume = element.volume
   const [pan, setPan] = useState(element.pan ?? 0)
   const [depth, setDepth] = useState(element.depth ?? 0)
   const [hovered, setHovered] = useState(false)
@@ -95,20 +95,11 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
   }
 
   function handleVolumeChange(val: number) {
-    setVolume(val)
-    if (val === 0) {
-      onMuteChange(element.label, true)
-      onVolumeChange(element.label, 0)
-    } else {
-      onMuteChange(element.label, false)
-      onVolumeChange(element.label, val)
-    }
+    onVolumeChange(element.label, val)
   }
 
   function handleMute() {
-    const next = !muted
-    onMuteChange(element.label, next)
-    onVolumeChange(element.label, next ? 0 : volume)
+    onMuteChange(element.label, !muted)
   }
 
   const isMusic = element.type === 'music'

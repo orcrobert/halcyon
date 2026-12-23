@@ -47,6 +47,7 @@ def serialize_element(element: Element) -> ElementOut:
         pan=element.pan,
         depth=element.depth,
         tuning_hz=element.tuning_hz,
+        muted=bool(element.muted),
         eq_json=element.eq_json,
         original=ElementOriginal(
             volume=element.original_volume,
@@ -118,6 +119,7 @@ def reset(
     element.depth = element.original_depth
     element.eq_json = element.original_eq_json
     element.tuning_hz = 440.0
+    element.muted = None
 
     session.add(element)
     session.commit()

@@ -28,6 +28,7 @@ function layer(
     pan: 0,
     depth: 0,
     tuning_hz: 440,
+    muted: false,
     eq_json: null,
     original: { volume: 0.8, pan: 0, depth: 0, eq_json: null },
     audio_url: null,

@@ -199,6 +199,8 @@ On the dashboard every layer is a strip:
 - **Volume**, **EQ** (low shelf 200 Hz, peak 1 kHz, high shelf 8 kHz on top of
   the automatic corrective EQ), **pan** (−1..1) and **depth** (reverb send,
   0..1). Edits save themselves.
+- **Mute**, per layer or all at once: saved with the layer, and each level comes
+  back on unmute.
 - **Density** on event layers: how often the one-shot recurs.
 - **Regenerate** (↻): say what you did not like and the layer is rewritten and
   generated again; leave the note empty to roll the same prompt again. It runs
