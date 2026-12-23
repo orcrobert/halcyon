@@ -187,7 +187,8 @@ Details in
      wait. A layer's details show it, for example "10s loop · 2 takes".
 4. **Review layers** (if turned on in Account → Language model → Workflow): before anything is
    generated, edit the proposed layers by hand or ask the model to revise them
-   with a note. Closing the review discards the soundscape.
+   with a note. Closing the review discards the soundscape; **Cancel generation**
+   keeps it in history.
 5. **Wait.** The loading screen names each stage: decomposing, waking the
    generator (a Modal cold start takes a minute or two), generating, mixing,
    saving.
