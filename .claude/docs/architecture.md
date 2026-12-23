@@ -34,7 +34,8 @@ Definitive reference for how the system fits together. Skim
   rendering for the life of the page.
 - **Persistence of edits**: `hooks/useDebouncedPatcher.ts` batches mix edits and
   `PATCH`es them to the API (250 ms debounce, flush on unload). The queue is
-  `hooks/patchQueue.ts`.
+  `hooks/patchQueue.ts`. Duplicate sends the whole queue first, and a poll
+  during a layer job keeps edits its response cannot contain yet.
 - **Reset**: restores volume, pan, depth, EQ and unmutes (`services/mix.py`);
   tuning and event intervals stay. The browser first sends the layers' pending
   edits and waits for them, holds new ones until the reset answers, and drops
