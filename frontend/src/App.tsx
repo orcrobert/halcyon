@@ -9,7 +9,7 @@ import { ReviewLayersModal } from './components/ReviewLayersModal'
 import { AccountView, type SectionId } from './components/AccountView'
 import { DeployToast } from './components/DeployToast'
 import { UpdateToast } from './components/UpdateToast'
-import { useAudioEngine, isCanonicalBand, sliderBands, type EQState } from './hooks/useAudioEngine'
+import { useAudioEngine, buildEQState, isCanonicalBand, sliderBands, type EQState } from './hooks/useAudioEngine'
 import { useDebouncedPatcher } from './hooks/useDebouncedPatcher'
 import { mixOf, muteChange, sceneTuning, volumeChange } from './hooks/mixState'
 import type { StyleClip } from './hooks/styleClip'
@@ -169,11 +169,12 @@ function AuthedApp() {
       setMuted(el.label, el.muted)
       setPan(el.label, el.pan)
       setDepth(el.label, el.depth)
+      setEQ(el.label, buildEQState(el.eq_json ?? undefined))
       if (el.playback === 'oneshot' && el.interval_min_s !== null && el.interval_max_s !== null) {
         setEventInterval(el.label, el.interval_min_s, el.interval_max_s)
       }
     }
-  }, [load, setTuning, setVolume, setMuted, setPan, setDepth, setEventInterval])
+  }, [load, setTuning, setVolume, setMuted, setPan, setDepth, setEQ, setEventInterval])
 
   const activatePollFor = useCallback(async (id: number) => {
     pollAbortRef.current?.abort()
