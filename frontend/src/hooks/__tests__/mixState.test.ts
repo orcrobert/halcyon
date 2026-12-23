@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { exportLevels, isSilent, muteChange, sceneTuning, volumeChange } from '../mixState'
+import { canResetMix, exportLevels, hasMixEdits, isSilent, muteChange, sceneTuning, volumeChange } from '../mixState'
+import type { EQBand } from '../../types'
 
 describe('sceneTuning', () => {
   it('reads the stored tuning of the scene', () => {
@@ -60,5 +61,53 @@ describe('exportLevels', () => {
     expect(exportLevels(stored, { muted: true, volume: 0.3 }, flat).volume).toBe(0)
     expect(exportLevels({ ...stored, muted: true }, {}, flat).volume).toBe(0)
     expect(exportLevels({ ...stored, muted: true }, { muted: false }, flat).volume).toBe(0.8)
+  })
+})
+
+const masking: EQBand = { type: 'peaking', freq: 520, q: 1.36, gain: -2.4, source: 'masking' }
+
+const mixed = (changes: object = {}) => ({
+  muted: false,
+  volume: 0.6,
+  pan: -0.2,
+  depth: 0.3,
+  eq_json: [masking],
+  original: { volume: 0.6, pan: -0.2, depth: 0.3, eq_json: [masking] },
+  ...changes,
+})
+
+describe('hasMixEdits', () => {
+  it('is false for the automatic mix, within float noise', () => {
+    expect(hasMixEdits(mixed())).toBe(false)
+    expect(hasMixEdits(mixed({ volume: 0.6000001, pan: -0.2000001 }))).toBe(false)
+  })
+
+  it('ignores flat slider bands and band order', () => {
+    const flat: EQBand[] = [
+      { type: 'lowshelf', freq: 200, q: 0.7, gain: 0 },
+      { type: 'peaking', freq: 1000, q: 1.4, gain: 0 },
+    ]
+    expect(hasMixEdits(mixed({ eq_json: [...flat, masking] }))).toBe(false)
+  })
+
+  it.each([
+    { muted: true },
+    { volume: 0.7 },
+    { pan: 0 },
+    { depth: 0.5 },
+    { eq_json: [masking, { type: 'lowshelf', freq: 200, q: 0.7, gain: 2 }] },
+    { eq_json: [{ ...masking, gain: -1 }] },
+    { eq_json: [] },
+  ])('notices %o', (change) => {
+    expect(hasMixEdits(mixed(change))).toBe(true)
+  })
+})
+
+describe('canResetMix', () => {
+  it('refuses a layer that is regenerating or failed without audio', () => {
+    expect(canResetMix({ status: 'ready', audio_url: '/a' })).toBe(true)
+    expect(canResetMix({ status: 'failed', audio_url: '/a' })).toBe(true)
+    expect(canResetMix({ status: 'failed', audio_url: null })).toBe(false)
+    expect(canResetMix({ status: 'regenerating', audio_url: '/a' })).toBe(false)
   })
 })

@@ -33,6 +33,11 @@ export async function regenerateAtmosphere(id: number): Promise<Atmosphere> {
   return data.data
 }
 
+export async function resetAtmosphere(id: number): Promise<Atmosphere> {
+  const { data } = await api.post<AtmosphereResponse>(`/api/atmospheres/${id}/reset`)
+  return data.data
+}
+
 export async function confirmDecomposition(
   id: number,
   elements: DecompositionElement[],
