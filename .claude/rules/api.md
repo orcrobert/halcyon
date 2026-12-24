@@ -30,6 +30,9 @@ Applies to `api/` and `scripts/`. The cross-cutting rules in `AGENTS.md` still h
 - **Generation runs on one in-process worker thread**, started in the FastAPI
   lifespan. It is not a separate process. Anything left `generating` when the
   server restarts is reclaimed and marked `failed` on the next boot.
+- **A generation job writes only while it holds the run.** Change an
+  atmosphere's status through `services/runs.py` `transition`, and call
+  `_require_run` before any write in `run_generation`.
 - **The pipeline narrates itself through `Atmosphere.stage_detail`.** Every
   `_set_stage` call carries a human sentence built in `services/stages.py` from
   the `RunConfig` (provider, model, generator host) and the decomposition, and

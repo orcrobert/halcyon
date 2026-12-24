@@ -9,13 +9,14 @@ interface Props {
   onDelete: () => void
   onDuplicate?: () => void
   onFrequency?: () => void
+  onReset?: () => void
   onClose: () => void
 }
 
 const MENU_W = 208
 const MENU_H = 225
 
-export function LayerMenu({ open, anchorRef, deletable, onRegenerate, onDelete, onDuplicate, onFrequency, onClose }: Props) {
+export function LayerMenu({ open, anchorRef, deletable, onRegenerate, onDelete, onDuplicate, onFrequency, onReset, onClose }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x: 0, y: 0 })
   const [visible, setVisible] = useState(false)
@@ -30,10 +31,11 @@ export function LayerMenu({ open, anchorRef, deletable, onRegenerate, onDelete, 
       const vw = window.innerWidth
       const vh = window.innerHeight
       let x = rect.left + rect.width / 2 - MENU_W / 2
+      const height = containerRef.current?.offsetHeight ?? MENU_H
       let y = rect.bottom + 10
-      if (y + MENU_H > vh - 8) y = rect.top - MENU_H - 10
+      if (y + height > vh - 8) y = rect.top - height - 10
       x = Math.max(8, Math.min(vw - MENU_W - 8, x))
-      y = Math.max(8, Math.min(vh - MENU_H - 8, y))
+      y = Math.max(8, Math.min(vh - height - 8, y))
       setPos({ x, y })
     }
 
@@ -159,6 +161,21 @@ export function LayerMenu({ open, anchorRef, deletable, onRegenerate, onDelete, 
                 <polyline points="12 7 12 12 15.5 14" />
               </svg>
               How often
+            </button>
+          )}
+
+          {onReset && (
+            <button
+              onClick={() => { onClose(); onReset() }}
+              style={{ ...rowStyle, color: 'var(--color-ink-soft)' }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = 'color-mix(in srgb, var(--color-accent) 12%, transparent)' }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
+            >
+              <svg className="stroke-accent-bright" width="13" height="13" viewBox="0 0 24 24" fill="none" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                <polyline points="3 3 3 8 8 8" />
+              </svg>
+              Reset mix
             </button>
           )}
 

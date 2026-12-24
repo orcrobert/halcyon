@@ -1,5 +1,6 @@
 import base64
 import logging
+import threading
 import time
 from collections.abc import Callable
 
@@ -64,9 +65,12 @@ def wait_until_ready(
     on_wait: Callable[[str, int], None] | None = None,
     timeout_s: int = WAKE_TIMEOUT_S,
     poll_s: float = WAKE_POLL_S,
+    stop: threading.Event | None = None,
 ) -> bool:
     started = time.monotonic()
     while True:
+        if stop is not None and stop.is_set():
+            return False
         status, _, reported = probe(url)
         if status == "ok" and (reported or {}).get("loaded", True):
             return True
@@ -76,7 +80,10 @@ def wait_until_ready(
             return False
         if on_wait is not None:
             on_wait("loading" if status == "ok" else status, elapsed)
-        time.sleep(poll_s)
+        if stop is None:
+            time.sleep(poll_s)
+        else:
+            stop.wait(poll_s)
 
 
 def clip_length(element: dict, duration_s: int) -> int:

@@ -132,6 +132,7 @@ class Atmosphere(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
     title: str | None = None
+    favourite: bool | None = None
     prompt: str
     duration_s: int | None = DEFAULT_DURATION_S
     use_events: bool | None = None
@@ -143,6 +144,11 @@ class Atmosphere(SQLModel, table=True):
     current_stage: str | None = None
     stage_detail: str | None = None
     error: str | None = None
+    run_token: str | None = None
+    plan_unreviewed: bool | None = None
+    queued_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
     decomposed_json: dict[str, Any] | None = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )

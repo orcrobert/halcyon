@@ -3,10 +3,12 @@ import type { Atmosphere } from '../types'
 import { alpha, token } from '../theme'
 import { blurReduced } from '../effects'
 import { STAGES, resolveStage } from '../stages'
+import { extractErrors } from '../api/errors'
 
 interface Props {
   atmosphere: Atmosphere
-  onCancel: () => void
+  onBack: () => void
+  onStop: () => Promise<void>
 }
 
 const CANVAS_W = 1520
@@ -222,12 +224,25 @@ function elapsedSince(iso: string): number {
   return Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
 }
 
-export function GeneratingView({ atmosphere, onCancel }: Props) {
-  const [elapsed, setElapsed] = useState(() => elapsedSince(atmosphere.created_at))
+export function GeneratingView({ atmosphere, onBack, onStop }: Props) {
+  const [elapsed, setElapsed] = useState(() => elapsedSince(atmosphere.started_at))
+  const [stopping, setStopping] = useState(false)
+  const [stopError, setStopError] = useState<string | null>(null)
   useEffect(() => {
-    const t = setInterval(() => setElapsed(elapsedSince(atmosphere.created_at)), 1000)
+    const t = setInterval(() => setElapsed(elapsedSince(atmosphere.started_at)), 1000)
     return () => clearInterval(t)
-  }, [atmosphere.created_at])
+  }, [atmosphere.started_at])
+
+  async function handleStop() {
+    setStopping(true)
+    setStopError(null)
+    try {
+      await onStop()
+    } catch (e) {
+      setStopError(extractErrors(e).message)
+      setStopping(false)
+    }
+  }
 
   return (
     <div className="relative flex flex-col items-center justify-center h-full min-h-screen px-6 py-16">
@@ -275,9 +290,20 @@ export function GeneratingView({ atmosphere, onCancel }: Props) {
           </div>
         </div>
 
-        <div className="flex justify-center">
+        <div className="flex flex-col items-center gap-4">
           <button
-            onClick={onCancel}
+            onClick={handleStop}
+            disabled={stopping}
+            className="text-[12px] text-ink-dim hover:text-ink rounded-xl border border-line hover:border-line-hover transition disabled:opacity-50"
+            style={{ padding: '8px 16px' }}
+          >
+            {stopping ? 'Cancelling…' : 'Cancel generation'}
+          </button>
+          {stopError && (
+            <p role="alert" className="text-[12px] text-danger-soft text-center">{stopError}</p>
+          )}
+          <button
+            onClick={onBack}
             className="text-[11px] text-ink-faint hover:text-ink-soft transition tracking-wide"
           >
             ← back to prompt (job keeps running)

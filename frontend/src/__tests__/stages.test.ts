@@ -50,6 +50,13 @@ describe('resolveStage', () => {
     expect(stage.settled).toBe(true)
   })
 
+  it('shows a cancelled job as settled', () => {
+    const stage = resolveStage({ ...base, status: 'cancelled' })
+
+    expect(stage.label).toBe('Cancelled')
+    expect(stage.settled).toBe(true)
+  })
+
   it('treats an unknown stage as the first step rather than crashing', () => {
     const stage = resolveStage({ ...base, current_stage: 'teleporting' })
 

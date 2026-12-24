@@ -33,6 +33,14 @@ Definitive reference for how the system fits together. Skim
   `false` from `process()`, so a released track that stays connected keeps
   rendering for the life of the page.
 - **Persistence of edits**: `hooks/useDebouncedPatcher.ts` batches mix edits and
+  `PATCH`es them to the API (250 ms debounce, flush on unload). The queue is
+  `hooks/patchQueue.ts`.
+- **Reset**: restores volume, pan, depth, EQ and unmutes (`services/mix.py`);
+  tuning and event intervals stay. The browser first sends the layers' pending
+  edits and waits for them, holds new ones until the reset answers, and drops
+  held mix edits on success. A regenerating layer, or a failed one without
+  audio, is not reset; the scene-wide reset is refused while any layer
+  regenerates. The engine crossfades the corrective filters when they differ.
   `PATCH`es them to the API (250 ms debounce, flush on unload).
 - **Copies**: `Element.loop_phase` offsets a duplicated loop, in live playback
   and export alike, so identical clips do not run in phase. Live offsets count
@@ -106,6 +114,20 @@ Definitive reference for how the system fits together. Skim
   `queue.Queue`. `services/pipeline.py` is the job body — `run_generation` for a
   whole atmosphere, `regenerate_element` for one layer, both serialized on that
   one thread.
+- **Cancel and retry** (`services/runs.py`): every submit writes a new
+  `Atmosphere.run_token` and queues it with the id. Each write by
+  `run_generation` is preceded, in the same transaction, by a conditional update
+  on that token and a running status, so a cancelled or superseded run writes
+  nothing, and of a cancel and a final save exactly one wins. `POST
+  /{id}/cancel` covers `pending`, `generating` and `awaiting_review` and sets
+  `cancelled`. A queued job is then skipped; a running one stops at its next
+  stage boundary or wake tick. An LLM or generator request already in flight is
+  not aborted: it keeps the worker busy until it returns, and the result is
+  discarded. `POST /{id}/retry` is manual, covers `failed` and `cancelled`, and
+  keeps the prompt, style clip, duration and layer plan. Audio is never resumed,
+  because one generator call produces every layer. `?fresh_plan=true` drops the
+  plan so the LLM is asked again. `queued_at` records the retry and
+  `AtmosphereOut.started_at` falls back to `created_at`.
 - **Providers** (`services/providers.py`): a registry of LLM backends — `gemini`
   (native), `ollama` (native), `openai` (any OpenAI-compatible endpoint), and
   the `local_cli` providers `claude_cli` and `codex_cli`, which run the CLI as a
@@ -123,7 +145,8 @@ Definitive reference for how the system fits together. Skim
   prompt behind per-layer regeneration and the reviser prompt behind layer
   review are shipped only, not user-editable.
 - **Layer review**: with `UserSettings.review_decomposition` on, `run_generation`
-  stops after a fresh decomposition, stores it in `decomposed_json` and parks
+  stops after a fresh decomposition (every decomposition is stored in
+  `decomposed_json` as soon as the LLM returns it) and parks
   the atmosphere at `status="awaiting_review"` (`current_stage="reviewing"`),
   freeing the worker. `AtmosphereOut.decomposition` exposes the layers only in
   that state. `PUT /{id}/decomposition` takes the edited list, runs it through
@@ -132,7 +155,8 @@ Definitive reference for how the system fits together. Skim
   /{id}/decomposition/revise` sends the draft and a note to the reviser prompt
   synchronously and stores the answer, still awaiting review. Discarding is a
   plain `DELETE`. A paused atmosphere is not reclaimed on restart, and a new
-  take never pauses because it already carries a decomposition.
+  take never pauses because it already carries a decomposition. A plan cancelled
+  before confirmation (`plan_unreviewed`) is reviewed again on retry.
 - **Quality check** (`services/quality.py`): `check_results` sits between
   `generate` and `analyze` in both `run_generation` and `regenerate_element`.
   It decodes each reply, runs `inspect_clip`, drops silent or unreadable clips
@@ -277,7 +301,7 @@ Frontend                    API                          LLM      Generator
 | Events    | rare 30-90 s, occasional 8-25 s, frequent 3-8 s | `config.py` |
 | Scheduler | 100 ms tick, 0.25 s lookahead (2 s hidden), 2 voices | `eventScheduler.ts` |
 | Export    | 30 / 60 / 120 / 300 s, seeded per element | `useAudioEngine` |
-| Poll      | 1.5 s interval, 20 s stuck-pending guard, 10 min timeout | `atmospheres.ts` |
+| Poll      | 1.5 s interval, 6 consecutive failures with backoff to 10 s (401 and 404 stop at once), 6 min stuck-pending guard, 10 min timeout | `atmospheres.ts` |
 | Generator | 300 s request timeout; readiness polled every 3 s for up to 120 s; probe 10 s | `services/generator.py` |
 | CLI LLM   | 240 s per call | `services/providers.py` |
 | Progress  | decomposing 10, reviewing 15, waking 20, generating 30, mixing 70, persisting 90, ready 100 | `services/stages.py` |
@@ -306,12 +330,16 @@ Every route needs a bearer token unless noted. Interactive docs are disabled.
 | `POST /api/generators/{id}/activate`, `POST /api/generators/{id}/test` | make active, probe `GET /` |
 | `POST /api/generators/modal` | create a Modal generator and deploy it (202) |
 | `PUT /api/generators/{id}/options`, `POST /api/generators/{id}/deploy` | change options, redeploy (202) |
-| `GET /api/atmospheres`, `POST /api/atmospheres` | history page, start a generation (202) |
+| `GET /api/atmospheres`, `POST /api/atmospheres` | history page, start a generation (202). `GET` takes `q` (title or prompt), `favourite` and `cursor` (`meta.next_cursor`); `page` still works |
+| `PATCH /api/atmospheres/{id}` | set `title` (409 while pending or generating) or `favourite` |
 | `GET /api/atmospheres/{id}`, `DELETE /api/atmospheres/{id}` | poll or open one, delete it with its audio |
 | `POST /api/atmospheres/{id}/regenerate` | a new take as a new atmosphere (202) |
+| `POST /api/atmospheres/{id}/cancel` | stop a queued, running or paused generation; 409 otherwise |
+| `POST /api/atmospheres/{id}/retry` | queue a failed or cancelled atmosphere again (202), 409 otherwise |
 | `PUT /api/atmospheres/{id}/decomposition` | confirm reviewed layers and queue generation (202) |
 | `POST /api/atmospheres/{id}/decomposition/revise` | ask the LLM to revise the layers under review |
 | `POST /api/atmospheres/{id}/quality/dismiss` | keep flagged clips |
+| `POST /api/atmospheres/{id}/reset` | restore the mixer's values on every layer |
 | `POST /api/atmospheres/{id}/elements` | add a layer from a `description` to a ready scene (202) |
 | `POST /api/elements/{id}/duplicate` | copy a layer, audio and mix included (201) |
 | `PATCH /api/elements/{id}`, `POST /api/elements/{id}/reset` | live mix edits, restore the mixer's values |

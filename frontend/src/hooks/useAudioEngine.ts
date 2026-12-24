@@ -26,7 +26,7 @@ import {
   planTakes,
   takeCrossfade,
 } from './takeScheduler'
-import { exportLevels } from './mixState'
+import { exportLevels, mixOf } from './mixState'
 import { loopStartOffset, takeSkip } from './loopPhase'
 import type { Element, EQBand } from '../types'
 
@@ -74,6 +74,7 @@ const REVERB_IR_DURATION_S = 2.5
 const REVERB_IR_DECAY = 3.0
 const SOURCE_RELEASE_S = 0.03
 const TRACK_DISCONNECT_GRACE_S = 0.1
+const CORRECTION_FADE_S = 0.03
 const ANIMATE_PUSH_INTERVAL_S = 1 / 30
 const LOOP_PAD_MIN_S = 0.005
 
@@ -145,6 +146,7 @@ interface TrackNode {
   source: AudioBufferSourceNode | null
   pitchNode: SoundTouchNode | null
   filters: [BiquadFilterNode, BiquadFilterNode, BiquadFilterNode]
+  correction: Correction
   lane: EventLane | null
   takes: TakeLane | null
   basePan: number
@@ -158,8 +160,14 @@ interface ChainParams {
   depth: number
 }
 
+interface Correction {
+  head: AudioNode
+  output: GainNode
+}
+
 interface TrackChain {
   input: AudioNode
+  correction: Correction
   filters: [BiquadFilterNode, BiquadFilterNode, BiquadFilterNode]
   masterGain: GainNode
   panner: StereoPannerNode
@@ -314,6 +322,42 @@ function createCorrectiveFilters(
   })
 }
 
+function buildCorrection(
+  ctx: BaseAudioContext,
+  from: AudioNode,
+  to: AudioNode,
+  bands: EQBand[],
+): Correction {
+  const filters = createCorrectiveFilters(ctx, bands)
+  const output = ctx.createGain()
+  const tail = filters.reduce<AudioNode>((prev, filter) => {
+    prev.connect(filter)
+    return filter
+  }, from)
+  tail.connect(output)
+  output.connect(to)
+  return { head: filters[0] ?? output, output }
+}
+
+function swapCorrection(ctx: BaseAudioContext, track: TrackNode, bands: EQBand[]) {
+  const old = track.correction
+  const next = buildCorrection(ctx, track.input, track.filters[0], bands)
+  const t = ctx.currentTime
+  next.output.gain.setValueAtTime(0, t)
+  next.output.gain.linearRampToValueAtTime(1, t + CORRECTION_FADE_S)
+  old.output.gain.setValueAtTime(1, t)
+  old.output.gain.linearRampToValueAtTime(0, t + CORRECTION_FADE_S)
+  track.correction = next
+
+  const timer = ctx.createConstantSource()
+  timer.onended = () => {
+    try { track.input.disconnect(old.head) } catch {}
+    try { old.output.disconnect() } catch {}
+  }
+  timer.start()
+  timer.stop(t + CORRECTION_FADE_S)
+}
+
 function buildImpulseResponse(ctx: BaseAudioContext, random: () => number = Math.random, duration = REVERB_IR_DURATION_S, decay = REVERB_IR_DECAY): AudioBuffer {
   const sr = ctx.sampleRate
   const length = Math.floor(sr * duration)
@@ -430,12 +474,7 @@ function buildTrackChain(
   rumble.frequency.value = RUMBLE_FREQ_HZ
   rumble.Q.value = RUMBLE_Q
 
-  const corrective = createCorrectiveFilters(ctx, params.bands)
-  const head: AudioNode = corrective.reduce<AudioNode>((prev, filter) => {
-    prev.connect(filter)
-    return filter
-  }, rumble)
-  head.connect(lowFilter)
+  const correction = buildCorrection(ctx, rumble, lowFilter, params.bands)
 
   const masterGain = ctx.createGain()
   masterGain.gain.value = params.gain
@@ -450,7 +489,7 @@ function buildTrackChain(
   dryGain.connect(bus)
   wetGain.connect(reverb)
 
-  return { input: rumble, filters, masterGain, panner, dryGain, wetGain }
+  return { input: rumble, correction, filters, masterGain, panner, dryGain, wetGain }
 }
 
 function triggerOneShot(
@@ -973,6 +1012,36 @@ export function useAudioEngine() {
     animateStateRef.current.clear()
   }, [])
 
+  const applyMix = useCallback((element: Element) => {
+    const index = decodedRef.current.findIndex((d) => d.el.id === element.id)
+    if (index < 0) return
+    const item = decodedRef.current[index]
+    const el = { ...item.el, ...mixOf(element) }
+    decodedRef.current[index] = { ...item, el }
+
+    const track = tracksRef.current.get(el.label)
+    const bands = correctiveBands(el.eq_json ?? undefined)
+    if (track && JSON.stringify(bands) !== JSON.stringify(correctiveBands(item.el.eq_json ?? undefined))) {
+      swapCorrection(getContext(), track, bands)
+    }
+    setVolume(el.label, el.volume)
+    setMuted(el.label, el.muted)
+    setEQ(el.label, buildEQState(el.eq_json ?? undefined))
+
+    const drift = animateStateRef.current.get(el.label)
+    if (!drift) {
+      setPan(el.label, el.pan)
+      setDepth(el.label, el.depth)
+      return
+    }
+    drift.vol = el.volume
+    drift.velVol = 0
+    animateSnapshotRef.current.set(el.label, { vol: el.volume, pan: el.pan, depth: el.depth })
+    panStateRef.current.set(el.label, el.pan)
+    depthStateRef.current.set(el.label, el.depth)
+    if (track) track.basePan = el.pan
+  }, [getContext, setVolume, setMuted, setEQ, setPan, setDepth])
+
   const stop = useCallback(() => {
     cancelAnimationFrame(animateRafRef.current)
     animateCallbackRef.current = null
@@ -1104,5 +1173,5 @@ export function useAudioEngine() {
     URL.revokeObjectURL(url)
   }, [])
 
-  return { load, join, start, pause, setVolume, setMuted, setEQ, setPan, setDepth, setTuning, setEventInterval, stop, forget, exportMix, getAnalyser, startAnimate, stopAnimate, startBinaural, stopBinaural, setBinauralFreqs }
+  return { load, join, start, pause, setVolume, setMuted, setEQ, setPan, setDepth, setTuning, setEventInterval, applyMix, stop, forget, exportMix, getAnalyser, startAnimate, stopAnimate, startBinaural, stopBinaural, setBinauralFreqs }
 }

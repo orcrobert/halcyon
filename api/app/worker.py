@@ -39,8 +39,9 @@ class GenerationWorker:
         self._thread.join(timeout=5)
         self._thread = None
 
-    def submit(self, atmosphere_id: int) -> None:
-        self._queue.put((self._handler, (atmosphere_id,)))
+    def submit(self, atmosphere_id: int, run_token: str | None = None) -> None:
+        args = (atmosphere_id,) if run_token is None else (atmosphere_id, run_token)
+        self._queue.put((self._handler, args))
 
     def submit_element(self, element_id: int, feedback: str | None) -> None:
         if self._element_handler is None:

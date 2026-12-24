@@ -1,3 +1,4 @@
+import { AxiosError } from 'axios'
 import type { Atmosphere, DecompositionElement, PaginatedResponse, StyleReferenceUpload } from '../types'
 import { api } from './client'
 
@@ -5,9 +6,23 @@ interface AtmosphereResponse {
   data: Atmosphere
 }
 
-export async function listAtmospheres(): Promise<PaginatedResponse<Atmosphere>> {
-  const { data } = await api.get<PaginatedResponse<Atmosphere>>('/api/atmospheres')
+export async function listAtmospheres({ q, favourite, cursor }: {
+  q?: string
+  favourite?: boolean
+  cursor?: string
+} = {}): Promise<PaginatedResponse<Atmosphere>> {
+  const { data } = await api.get<PaginatedResponse<Atmosphere>>('/api/atmospheres', {
+    params: { q: q || undefined, favourite: favourite || undefined, cursor },
+  })
   return data
+}
+
+export async function updateAtmosphere(
+  id: number,
+  changes: { title?: string; favourite?: boolean },
+): Promise<Atmosphere> {
+  const { data } = await api.patch<AtmosphereResponse>(`/api/atmospheres/${id}`, changes)
+  return data.data
 }
 
 export async function createAtmosphere(payload: {
@@ -26,10 +41,27 @@ export async function getAtmosphere(id: number): Promise<Atmosphere> {
   return data.data
 }
 
+export async function cancelAtmosphere(id: number): Promise<Atmosphere> {
+  const { data } = await api.post<AtmosphereResponse>(`/api/atmospheres/${id}/cancel`)
+  return data.data
+}
+
+export async function retryAtmosphere(id: number, freshPlan = false): Promise<Atmosphere> {
+  const { data } = await api.post<AtmosphereResponse>(
+    `/api/atmospheres/${id}/retry${freshPlan ? '?fresh_plan=true' : ''}`,
+  )
+  return data.data
+}
+
 export async function regenerateAtmosphere(id: number): Promise<Atmosphere> {
   const { data } = await api.post<AtmosphereResponse>(
     `/api/atmospheres/${id}/regenerate`,
   )
+  return data.data
+}
+
+export async function resetAtmosphere(id: number): Promise<Atmosphere> {
+  const { data } = await api.post<AtmosphereResponse>(`/api/atmospheres/${id}/reset`)
   return data.data
 }
 
@@ -67,7 +99,36 @@ export async function deleteAtmosphere(id: number): Promise<void> {
   await api.delete(`/api/atmospheres/${id}`)
 }
 
-const TERMINAL: ReadonlyArray<Atmosphere['status']> = ['ready', 'failed', 'awaiting_review']
+const TERMINAL: ReadonlyArray<Atmosphere['status']> = ['ready', 'failed', 'cancelled', 'awaiting_review']
+
+export const MAX_POLL_FAILURES = 6
+const MAX_RETRY_WAIT_MS = 10_000
+
+export function errorStatus(error: unknown): number | undefined {
+  return error instanceof AxiosError ? error.response?.status : undefined
+}
+
+export async function getAtmosphereSteadily(
+  id: number,
+  options: { signal?: AbortSignal; retryMs?: number } = {},
+): Promise<Atmosphere> {
+  const { signal, retryMs = 1500 } = options
+  const aborted = () => new DOMException('Aborted', 'AbortError')
+
+  for (let failures = 1; ; failures++) {
+    if (signal?.aborted) throw aborted()
+    try {
+      const atmosphere = await getAtmosphere(id)
+      if (signal?.aborted) throw aborted()
+      return atmosphere
+    } catch (error) {
+      if (signal?.aborted) throw aborted()
+      const status = errorStatus(error)
+      if (status === 401 || status === 404 || failures >= MAX_POLL_FAILURES) throw error
+      await new Promise((r) => setTimeout(r, Math.min(retryMs * 2 ** (failures - 1), MAX_RETRY_WAIT_MS)))
+    }
+  }
+}
 
 export async function pollAtmosphere(
   id: number,
@@ -81,14 +142,12 @@ export async function pollAtmosphere(
 ): Promise<Atmosphere> {
   const interval = options.intervalMs ?? 1500
   const timeout = options.timeoutMs ?? 10 * 60_000
-  const stuckPendingMs = options.stuckPendingMs ?? 120_000
+  const stuckPendingMs = options.stuckPendingMs ?? 6 * 60_000
   const start = Date.now()
   let leftPendingAt: number | null = null
 
   for (;;) {
-    if (options.signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-
-    const atmosphere = await getAtmosphere(id)
+    const atmosphere = await getAtmosphereSteadily(id, { signal: options.signal, retryMs: interval })
     options.onTick?.(atmosphere)
     if (TERMINAL.includes(atmosphere.status)) return atmosphere
 

@@ -17,6 +17,7 @@ from api.app.config import (
     MAX_REVIEW_LAYERS,
     MAX_STYLE_BYTES,
     MAX_TEXTURE_TAKES,
+    MAX_TITLE_LENGTH,
     MIN_DURATION_S,
     MIN_INTERVAL_S,
     MIN_TEXTURE_TAKES,
@@ -51,6 +52,7 @@ class PageMeta(BaseModel):
     last_page: int
     per_page: int
     total: int
+    next_cursor: str | None = None
 
 
 class Page(BaseModel, Generic[T]):
@@ -372,6 +374,19 @@ class AtmosphereCreate(BaseModel):
     style: StyleReferenceIn | None = None
 
 
+class AtmosphereUpdate(BaseModel):
+    title: (
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True, min_length=1, max_length=MAX_TITLE_LENGTH
+            ),
+        ]
+        | None
+    ) = None
+    favourite: bool | None = None
+
+
 class DecompositionElement(BaseModel):
     label: str = Field(min_length=1, max_length=80)
     type: Literal["sound", "music"]
@@ -414,6 +429,7 @@ class DecompositionRevise(BaseModel):
 class AtmosphereOut(BaseModel):
     id: int
     title: str | None
+    favourite: bool = False
     prompt: str
     duration_s: int
     use_events: bool
@@ -423,6 +439,8 @@ class AtmosphereOut(BaseModel):
     current_stage: str | None
     stage_detail: str | None = None
     error: str | None
+    has_plan: bool = False
+    started_at: Timestamp
     created_at: Timestamp
     updated_at: Timestamp
     generated_at: Timestamp | None

@@ -9,6 +9,7 @@ import { LayerMenu } from './LayerMenu'
 import { DEFAULT_INTERVAL_MAX_S, DEFAULT_INTERVAL_MIN_S } from '../hooks/eventScheduler'
 import { alpha } from '../theme'
 import { useIsMobile } from '../hooks/useIsMobile'
+import { canResetMix, hasMixEdits } from '../hooks/mixState'
 
 interface Props {
   element: Element
@@ -24,6 +25,7 @@ interface Props {
   onIntervalChange: (label: string, minS: number, maxS: number) => void
   onRegenerate: (element: Element) => void
   onDelete: (element: Element) => void
+  onReset: (element: Element) => void
   onDuplicate: (element: Element) => void
   deletable: boolean
   styleName?: string | null
@@ -38,7 +40,7 @@ function hashLabel(label: string): number {
   return h >>> 0
 }
 
-export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVolume, animatedPan, animatedDepth, onVolumeChange, onMuteChange, onEQChange, onPanChange, onDepthChange, onIntervalChange, onRegenerate, onDelete, onDuplicate, deletable, styleName }: Props) {
+export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVolume, animatedPan, animatedDepth, onVolumeChange, onMuteChange, onEQChange, onPanChange, onDepthChange, onIntervalChange, onRegenerate, onDelete, onDuplicate, onReset, deletable, styleName }: Props) {
   const blobSeed = hashLabel(element.label)
   const blobX = 20 + (blobSeed % 60)
   const blobY = 15 + ((blobSeed >> 8) % 70)
@@ -48,8 +50,8 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
   const driftX = Math.cos(driftAngle) * 12
   const driftY = Math.sin(driftAngle) * 12
   const volume = element.volume
-  const [pan, setPan] = useState(element.pan ?? 0)
-  const [depth, setDepth] = useState(element.depth ?? 0)
+  const pan = element.pan ?? 0
+  const depth = element.depth ?? 0
   const [hovered, setHovered] = useState(false)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const isMobile = useIsMobile()
@@ -86,12 +88,10 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
   const dispDepth  = animatedDepth  ?? depth
 
   function handlePanChange(val: number) {
-    setPan(val)
     onPanChange(element.label, val)
   }
 
   function handleDepthChange(val: number) {
-    setDepth(val)
     onDepthChange(element.label, val)
   }
 
@@ -476,6 +476,7 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
         onDelete={() => onDelete(element)}
         onDuplicate={silent || regenerating ? undefined : () => onDuplicate(element)}
         onFrequency={isEvent ? () => setDensityOpen(true) : undefined}
+        onReset={canResetMix(element) && hasMixEdits(element) ? () => onReset(element) : undefined}
         onClose={() => setMenuOpen(false)}
       />
 
@@ -491,7 +492,7 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
       <SpatialModal
         pan={dispPan}
         depth={dispDepth}
-        defaultPan={element.pan ?? 0}
+        defaultPan={element.original.pan}
         defaultDepth={0}
         open={spatialOpen}
         anchorRef={spatialBtnRef}
