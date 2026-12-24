@@ -14,7 +14,14 @@ const DURATION_CHOICES: { seconds: number; hint: string }[] = [
   { seconds: 60, hint: 'Richest, slowest to generate' },
 ]
 
+export interface PromptDraft {
+  prompt: string
+  durationS: number
+  useEvents: boolean
+}
+
 interface Props {
+  initial?: PromptDraft | null
   onSubmit: (prompt: string, durationS: number, useEvents: boolean, style: StyleClip | null) => void
   loading: boolean
   error: string | null
@@ -444,10 +451,10 @@ function StyleChip({ style, disabled, onEdit, onRemove }: StyleChipProps) {
   )
 }
 
-export function PromptView({ onSubmit, loading, error, onOpenAccount, onOpenHistory }: Props) {
-  const [prompt, setPrompt] = useState('')
-  const [durationS, setDurationS] = useState(DEFAULT_DURATION_S)
-  const [useEvents, setUseEvents] = useState(true)
+export function PromptView({ initial, onSubmit, loading, error, onOpenAccount, onOpenHistory }: Props) {
+  const [prompt, setPrompt] = useState(initial?.prompt ?? '')
+  const [durationS, setDurationS] = useState(initial?.durationS ?? DEFAULT_DURATION_S)
+  const [useEvents, setUseEvents] = useState(initial?.useEvents ?? true)
   const [pulse, setPulse] = useState({ key: '', seq: 0 })
   const [style, setStyle] = useState<StyleClip | null>(null)
   const [crop, setCrop] = useState<{ file: File; initial: Selection | null } | null>(null)

@@ -15,7 +15,7 @@ function scene(id: number, extra: Partial<Atmosphere> = {}): Atmosphere {
   return {
     id, title: `Scene ${id}`, favourite: false, prompt: 'p', duration_s: 10, use_events: true,
     status: 'ready', progress: 100, current_stage: null, stage_detail: null, error: null,
-    generated_at: at, created_at: at, updated_at: at, ...extra,
+    has_plan: false, started_at: at, generated_at: at, created_at: at, updated_at: at, ...extra,
   }
 }
 

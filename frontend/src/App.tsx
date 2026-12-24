@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from './auth/context'
 import { AuthView } from './components/AuthView'
-import { PromptView } from './components/PromptView'
+import { PromptView, type PromptDraft } from './components/PromptView'
 import { GeneratingView } from './components/GeneratingView'
+import { StoppedView } from './components/StoppedView'
 import { DashboardView } from './components/DashboardView'
 import { HistoryPanel } from './components/HistoryPanel'
 import { ReviewLayersModal } from './components/ReviewLayersModal'
@@ -14,14 +15,17 @@ import { useDebouncedPatcher } from './hooks/useDebouncedPatcher'
 import { mixOf, muteChange, sceneTuning, volumeChange } from './hooks/mixState'
 import type { StyleClip } from './hooks/styleClip'
 import {
+  cancelAtmosphere,
   confirmDecomposition,
   createAtmosphere,
   deleteAtmosphere,
   dismissQuality,
-  getAtmosphere,
+  errorStatus,
+  getAtmosphereSteadily,
   pollAtmosphere,
   regenerateAtmosphere,
   resetAtmosphere,
+  retryAtmosphere,
   reviseDecomposition,
   updateAtmosphere,
 } from './api/atmospheres'
@@ -35,7 +39,7 @@ import { applyReduceBlur, storeReduceBlur } from './effects'
 
 const PENDING_KEY = 'halcyon_pending_atmosphere_id'
 
-type View = 'prompt' | 'generating' | 'dashboard' | 'account'
+type View = 'prompt' | 'generating' | 'stopped' | 'dashboard' | 'account'
 
 const EQ_SHELF_Q = 0.7
 const EQ_MID_Q = 1.4
@@ -101,6 +105,7 @@ function AuthedApp() {
   const [binauralLeftHz, setBinauralLeftHz] = useState(200)
   const [binauralRightHz, setBinauralRightHz] = useState(208)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [draft, setDraft] = useState<PromptDraft | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -186,7 +191,7 @@ function AuthedApp() {
     pollAbortRef.current = controller
 
     try {
-      const initial = await getAtmosphere(id)
+      const initial = await getAtmosphereSteadily(id, { signal: controller.signal })
       setAtmosphere(initial)
 
       if (initial.status === 'ready' && initial.elements) {
@@ -197,14 +202,13 @@ function AuthedApp() {
         return
       }
 
-      if (initial.status === 'failed') {
-        localStorage.removeItem(PENDING_KEY)
-        setError(initial.error ?? 'Generation failed.')
-        setView('prompt')
+      localStorage.setItem(PENDING_KEY, String(id))
+
+      if (initial.status === 'failed' || initial.status === 'cancelled') {
+        setView('stopped')
         return
       }
 
-      localStorage.setItem(PENDING_KEY, String(id))
       setView('generating')
 
       if (initial.status === 'awaiting_review') return
@@ -216,13 +220,12 @@ function AuthedApp() {
 
       if (final.status === 'awaiting_review') return
 
-      localStorage.removeItem(PENDING_KEY)
-
-      if (final.status === 'failed') {
-        setError(final.error ?? 'Generation failed.')
-        setView('prompt')
+      if (final.status === 'failed' || final.status === 'cancelled') {
+        setView('stopped')
         return
       }
+
+      localStorage.removeItem(PENDING_KEY)
 
       if (final.elements) {
         await loadAtmosphereIntoEngine(final)
@@ -231,6 +234,7 @@ function AuthedApp() {
       }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return
+      if (errorStatus(err) === 404) localStorage.removeItem(PENDING_KEY)
       setError(err instanceof Error ? err.message : 'Polling failed.')
       setView('prompt')
     }
@@ -268,6 +272,7 @@ function AuthedApp() {
           : undefined,
       })
       localStorage.setItem(PENDING_KEY, String(created.id))
+      setDraft(null)
       setAtmosphere(created)
       setView('generating')
       activatePollFor(created.id)
@@ -288,7 +293,7 @@ function AuthedApp() {
         await new Promise((r) => setTimeout(r, 1500))
         if (controller.signal.aborted) return
 
-        const latest = await getAtmosphere(atmosphereId)
+        const latest = await getAtmosphereSteadily(atmosphereId, { signal: controller.signal })
         if (controller.signal.aborted) return
         setAtmosphere((prev) => reconcileAtmosphere(prev, latest))
 
@@ -404,6 +409,40 @@ function AuthedApp() {
     setView('prompt')
   }, [])
 
+  const handleCancelRun = useCallback(async () => {
+    if (!atmosphere) return
+    const updated = await cancelAtmosphere(atmosphere.id)
+    pollAbortRef.current?.abort()
+    setAtmosphere(updated)
+    setView('stopped')
+  }, [atmosphere])
+
+  const handleRetry = useCallback(async (freshPlan: boolean) => {
+    if (!atmosphere) return
+    try {
+      const updated = await retryAtmosphere(atmosphere.id, freshPlan)
+      setError(null)
+      setAtmosphere(updated)
+      setView('generating')
+    } catch (err) {
+      if (errorStatus(err) !== 409) throw err
+    }
+    activatePollFor(atmosphere.id)
+  }, [atmosphere, activatePollFor])
+
+  const handleEditPrompt = useCallback(() => {
+    if (!atmosphere) return
+    localStorage.removeItem(PENDING_KEY)
+    setDraft({
+      prompt: atmosphere.prompt,
+      durationS: atmosphere.duration_s,
+      useEvents: atmosphere.use_events,
+    })
+    setError(null)
+    setAtmosphere(null)
+    setView('prompt')
+  }, [atmosphere])
+
   const handlePlayPause = useCallback(async () => {
     if (playing) {
       await pause()
@@ -420,6 +459,7 @@ function AuthedApp() {
     await flushAll()
     stop()
     setPlaying(false)
+    setDraft(null)
     setAtmosphere(null)
     setView('prompt')
   }, [stop, flushAll])
@@ -548,7 +588,7 @@ function AuthedApp() {
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not reset the mix.')
       try {
-        showMix((await getAtmosphere(atmosphereId)).elements ?? [])
+        showMix((await getAtmosphereSteadily(atmosphereId)).elements ?? [])
       } catch {}
     }
   }, [replaceMix, showMix])
@@ -623,6 +663,7 @@ function AuthedApp() {
           onSubmit={handleGenerate}
           loading={submitting}
           error={error}
+          initial={draft}
           onOpenAccount={() => {
             setAccountReturnView('prompt')
             setAccountSection((s) => ({ id: 'model', key: s.key + 1 }))
@@ -639,7 +680,15 @@ function AuthedApp() {
         />
       )}
       {view === 'generating' && atmosphere && (
-        <GeneratingView atmosphere={atmosphere} onCancel={handleCancelGenerating} />
+        <GeneratingView atmosphere={atmosphere} onBack={handleCancelGenerating} onStop={handleCancelRun} />
+      )}
+      {view === 'stopped' && atmosphere && (
+        <StoppedView
+          key={atmosphere.id}
+          atmosphere={atmosphere}
+          onRetry={handleRetry}
+          onEditPrompt={handleEditPrompt}
+        />
       )}
       {view === 'generating' && atmosphere?.status === 'awaiting_review' && (
         <ReviewLayersModal
@@ -648,6 +697,7 @@ function AuthedApp() {
           onConfirm={handleConfirmReview}
           onRevise={handleReviseReview}
           onDiscard={handleDiscardReview}
+          onStop={handleCancelRun}
         />
       )}
       {view === 'dashboard' && atmosphere && (

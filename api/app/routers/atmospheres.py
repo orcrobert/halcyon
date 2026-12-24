@@ -38,6 +38,12 @@ from api.app.services.decomposer import (
 )
 from api.app.services.mix import can_reset, reset_mix
 from api.app.services.runconfig import resolve_config
+from api.app.services.runs import (
+    RETRYABLE,
+    RUNNING,
+    new_run_token,
+    transition,
+)
 
 router = APIRouter(prefix="/api/atmospheres", tags=["atmospheres"])
 
@@ -165,13 +171,17 @@ def _review_layers(atmosphere: Atmosphere) -> list[DecompositionLayerOut] | None
     ]
 
 
+def _not_under_review() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="This atmosphere is not waiting for review.",
+    )
+
+
 def _awaiting_review(session: Session, user: User, atmosphere_id: int) -> Atmosphere:
     atmosphere = owned_atmosphere(session, user, atmosphere_id)
     if atmosphere.status != "awaiting_review":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This atmosphere is not waiting for review.",
-        )
+        raise _not_under_review()
     return atmosphere
 
 
@@ -191,6 +201,8 @@ def serialize_atmosphere(
         current_stage=atmosphere.current_stage,
         stage_detail=atmosphere.stage_detail,
         error=atmosphere.error,
+        has_plan=bool((atmosphere.decomposed_json or {}).get("elements")),
+        started_at=atmosphere.queued_at or atmosphere.created_at,
         created_at=atmosphere.created_at,
         updated_at=atmosphere.updated_at,
         generated_at=atmosphere.generated_at,
@@ -262,6 +274,7 @@ def store(
         use_events=payload.use_events,
         style_json=style_meta,
         status="pending",
+        run_token=new_run_token(),
     )
     session.add(atmosphere)
     session.commit()
@@ -270,7 +283,80 @@ def store(
     if style_audio is not None:
         storage.write_style(atmosphere.id, style_audio)
 
-    request.app.state.worker.submit(atmosphere.id)
+    request.app.state.worker.submit(atmosphere.id, atmosphere.run_token)
+
+    return Envelope(data=serialize_atmosphere(atmosphere, include_elements=True))
+
+
+@router.post("/{atmosphere_id}/retry", status_code=status.HTTP_202_ACCEPTED)
+def retry(
+    atmosphere_id: int,
+    user: CurrentUser,
+    session: SessionDep,
+    request: Request,
+    fresh_plan: bool = False,
+) -> Envelope[AtmosphereOut]:
+    atmosphere = owned_atmosphere(session, user, atmosphere_id)
+    run_token = new_run_token()
+    dropped = (
+        {"decomposed_json": None, "timings_json": None, "plan_unreviewed": None}
+        if fresh_plan
+        else {}
+    )
+
+    if not transition(
+        session,
+        atmosphere.id,
+        RETRYABLE,
+        status="pending",
+        run_token=run_token,
+        queued_at=utcnow(),
+        progress=0,
+        current_stage=None,
+        stage_detail=None,
+        error=None,
+        **dropped,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only a failed or cancelled atmosphere can be retried.",
+        )
+    session.commit()
+    session.refresh(atmosphere)
+
+    request.app.state.worker.submit(atmosphere.id, run_token)
+
+    return Envelope(data=serialize_atmosphere(atmosphere, include_elements=True))
+
+
+@router.post("/{atmosphere_id}/cancel")
+def cancel(
+    atmosphere_id: int, user: CurrentUser, session: SessionDep
+) -> Envelope[AtmosphereOut]:
+    atmosphere = owned_atmosphere(session, user, atmosphere_id)
+    stopped = {
+        "status": "cancelled",
+        "current_stage": None,
+        "stage_detail": None,
+        "error": None,
+    }
+
+    if not (
+        transition(
+            session,
+            atmosphere.id,
+            ("awaiting_review",),
+            plan_unreviewed=True,
+            **stopped,
+        )
+        or transition(session, atmosphere.id, RUNNING, **stopped)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This atmosphere is not being generated.",
+        )
+    session.commit()
+    session.refresh(atmosphere)
 
     return Envelope(data=serialize_atmosphere(atmosphere, include_elements=True))
 
@@ -317,6 +403,7 @@ def regenerate(
         use_events=source.use_events,
         style_json=source.style_json,
         status="pending",
+        run_token=new_run_token(),
         decomposed_json={
             "atmosphere": decomposed.get("atmosphere"),
             "elements": elements,
@@ -332,7 +419,7 @@ def regenerate(
         session.commit()
         session.refresh(fresh)
 
-    request.app.state.worker.submit(fresh.id)
+    request.app.state.worker.submit(fresh.id, fresh.run_token)
 
     return Envelope(data=serialize_atmosphere(fresh, include_elements=True))
 
@@ -353,20 +440,27 @@ def confirm_decomposition(
         [element.model_dump(exclude_none=True) for element in payload.elements],
         atmosphere.use_events is not False,
     )
-    atmosphere.decomposed_json = {
-        "atmosphere": (atmosphere.decomposed_json or {}).get("atmosphere"),
-        "elements": elements,
-    }
-    atmosphere.status = "pending"
-    atmosphere.current_stage = None
-    atmosphere.stage_detail = None
-    atmosphere.progress = 0
-    atmosphere.updated_at = utcnow()
-    session.add(atmosphere)
+    run_token = new_run_token()
+    if not transition(
+        session,
+        atmosphere.id,
+        ("awaiting_review",),
+        status="pending",
+        run_token=run_token,
+        plan_unreviewed=False,
+        current_stage=None,
+        stage_detail=None,
+        progress=0,
+        decomposed_json={
+            "atmosphere": (atmosphere.decomposed_json or {}).get("atmosphere"),
+            "elements": elements,
+        },
+    ):
+        raise _not_under_review()
     session.commit()
     session.refresh(atmosphere)
 
-    request.app.state.worker.submit(atmosphere.id)
+    request.app.state.worker.submit(atmosphere.id, run_token)
 
     return Envelope(data=serialize_atmosphere(atmosphere, include_elements=True))
 
@@ -395,13 +489,17 @@ def revise(
             detail=f"The language model could not revise the layers: {exc}",
         )
 
-    atmosphere.decomposed_json = {
-        "atmosphere": (atmosphere.decomposed_json or {}).get("atmosphere")
-        or revised.get("atmosphere"),
-        "elements": revised["elements"],
-    }
-    atmosphere.updated_at = utcnow()
-    session.add(atmosphere)
+    if not transition(
+        session,
+        atmosphere.id,
+        ("awaiting_review",),
+        decomposed_json={
+            "atmosphere": (atmosphere.decomposed_json or {}).get("atmosphere")
+            or revised.get("atmosphere"),
+            "elements": revised["elements"],
+        },
+    ):
+        raise _not_under_review()
     session.commit()
     session.refresh(atmosphere)
 

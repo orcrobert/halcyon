@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { deleteAtmosphere, updateAtmosphere } from '../api/atmospheres'
+import { deleteAtmosphere, retryAtmosphere, updateAtmosphere } from '../api/atmospheres'
 import { extractErrors } from '../api/errors'
 import { useHistoryList } from '../hooks/useHistoryList'
 import type { Atmosphere } from '../types'
@@ -170,6 +170,16 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere, onRenamed }: Pro
     }
   }
 
+  async function handleRetry(id: number) {
+    setActionError(null)
+    try {
+      await retryAtmosphere(id)
+      onOpenAtmosphere(id)
+    } catch (e) {
+      setActionError(extractErrors(e).message)
+    }
+  }
+
   if (!mounted) return null
 
   const panelStyle: React.CSSProperties = isMobile
@@ -336,6 +346,7 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere, onRenamed }: Pro
                     onRequestRename={() => setEditing(a.id)}
                     onCloseRename={() => setEditing(null)}
                     onRename={(title) => handleRename(a.id, title)}
+                    onRetry={() => handleRetry(a.id)}
                     onRequestDelete={() => setConfirmingDelete(a.id)}
                     onCancelDelete={() => setConfirmingDelete(null)}
                     onConfirmDelete={() => handleDelete(a)}
@@ -396,6 +407,7 @@ interface RowProps {
   onRequestRename: () => void
   onCloseRename: () => void
   onRename: (title: string) => Promise<boolean>
+  onRetry: () => Promise<void>
   onRequestDelete: () => void
   onCancelDelete: () => void
   onConfirmDelete: () => void
@@ -403,8 +415,9 @@ interface RowProps {
 
 function HistoryRow({
   atmosphere: a, confirming, editing, onOpen, onFavourite, onRequestRename, onCloseRename, onRename,
-  onRequestDelete, onCancelDelete, onConfirmDelete,
+  onRetry, onRequestDelete, onCancelDelete, onConfirmDelete,
 }: RowProps) {
+  const [retrying, setRetrying] = useState(false)
   const renameRef = useRef<HTMLButtonElement>(null)
   const wasEditing = useRef(false)
 
@@ -416,6 +429,7 @@ function HistoryRow({
   const isFailed = a.status === 'failed'
   const isWorking = a.status === 'pending' || a.status === 'generating'
   const isReviewing = a.status === 'awaiting_review'
+  const isCancelled = a.status === 'cancelled'
 
   if (confirming) {
     return (
@@ -488,92 +502,112 @@ function HistoryRow({
 
   return (
     <div
-      className="group relative flex items-center gap-1 rounded-xl transition-colors"
+      className="group relative rounded-xl transition-colors"
       style={{ padding: '10px 12px', background: 'transparent' }}
       onMouseEnter={(e) => { e.currentTarget.style.background = 'color-mix(in srgb, var(--color-wash) 3%, transparent)' }}
       onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
     >
-      <button
-        onClick={onOpen}
-        disabled={isFailed}
-        className="flex-1 min-w-0 text-left disabled:cursor-not-allowed flex items-start gap-3"
-      >
-        <div
-          className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center mt-0.5"
-          style={{
-            background: isReady ? 'color-mix(in srgb, var(--color-accent) 8%, transparent)' : isFailed ? 'color-mix(in srgb, var(--color-danger) 6%, transparent)' : 'color-mix(in srgb, var(--color-band-gamma) 6%, transparent)',
-            border: `1px solid ${isReady ? 'color-mix(in srgb, var(--color-accent) 15%, transparent)' : isFailed ? 'color-mix(in srgb, var(--color-danger) 15%, transparent)' : 'color-mix(in srgb, var(--color-band-gamma) 15%, transparent)'}`,
-          }}
+      <div className="flex items-center gap-1">
+        <button
+          onClick={onOpen}
+          className="flex-1 min-w-0 text-left flex items-start gap-3"
         >
-          {isReviewing ? (
-            <span className="w-1.5 h-1.5 rounded-full bg-accent-bright animate-pulse" />
-          ) : isWorking ? (
-            <span className="w-1.5 h-1.5 rounded-full bg-warn animate-pulse" />
-          ) : isFailed ? (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-danger-bright/70">
-              <circle cx="12" cy="12" r="10" />
-              <line x1="12" y1="8" x2="12" y2="12" />
-              <line x1="12" y1="16" x2="12.01" y2="16" />
-            </svg>
-          ) : (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-accent-bright">
-              <path d="M9 18V5l12-2v13" />
-              <circle cx="6" cy="18" r="3" />
-              <circle cx="18" cy="16" r="3" />
-            </svg>
-          )}
-        </div>
-
-        <div className="flex-1 min-w-0">
-          <div className={`text-[13px] truncate leading-snug ${isReady ? 'text-ink' : 'text-ink-muted'}`}>
-            {a.title ?? a.prompt}
+          <div
+            className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center mt-0.5"
+            style={{
+              background: isReady ? 'color-mix(in srgb, var(--color-accent) 8%, transparent)' : isFailed ? 'color-mix(in srgb, var(--color-danger) 6%, transparent)' : 'color-mix(in srgb, var(--color-band-gamma) 6%, transparent)',
+              border: `1px solid ${isReady ? 'color-mix(in srgb, var(--color-accent) 15%, transparent)' : isFailed ? 'color-mix(in srgb, var(--color-danger) 15%, transparent)' : 'color-mix(in srgb, var(--color-band-gamma) 15%, transparent)'}`,
+            }}
+          >
+            {isReviewing ? (
+              <span className="w-1.5 h-1.5 rounded-full bg-accent-bright animate-pulse" />
+            ) : isWorking ? (
+              <span className="w-1.5 h-1.5 rounded-full bg-warn animate-pulse" />
+            ) : isFailed ? (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-danger-bright/70">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            ) : isCancelled ? (
+              <span className="w-2.5 h-0.5 rounded-full bg-ink-faint" />
+            ) : (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-accent-bright">
+                <path d="M9 18V5l12-2v13" />
+                <circle cx="6" cy="18" r="3" />
+                <circle cx="18" cy="16" r="3" />
+              </svg>
+            )}
           </div>
-          <div className="text-[11px] text-ink-faint truncate" style={{ marginTop: '3px' }}>
-            {isReady && new Date(a.generated_at ?? a.created_at).toLocaleString(undefined, {
-              hour: 'numeric', minute: '2-digit', hour12: false,
-              month: 'short', day: 'numeric',
-            })}
-            {isReady && a.timings?.total_s != null && ` · built in ${formatBuild(a.timings.total_s)}`}
-            {isFailed && (a.error ?? 'Failed')}
-            {isReviewing && 'Awaiting review · click to open'}
-            {isWorking && (a.status === 'generating' ? `Generating · ${resolveStage(a).label.toLowerCase()}` : 'Queued · click to follow')}
-          </div>
-        </div>
-      </button>
 
-      <div className="flex items-center shrink-0">
-        <button
-          onClick={onFavourite}
-          aria-pressed={a.favourite}
-          aria-label={`Favourite ${a.title ?? a.prompt}`}
-          title="Favourite"
-          className={`${ROW_ACTION} aria-pressed:opacity-100 aria-pressed:text-accent-bright hover:text-accent-bright hover:bg-accent/[0.08]`}
-        >
-          <StarIcon filled={a.favourite} />
+          <div className="flex-1 min-w-0">
+            <div className={`text-[13px] truncate leading-snug ${isReady ? 'text-ink' : 'text-ink-muted'}`}>
+              {a.title ?? a.prompt}
+            </div>
+            <div className="text-[11px] text-ink-faint truncate" style={{ marginTop: '3px' }}>
+              {isReady && new Date(a.generated_at ?? a.created_at).toLocaleString(undefined, {
+                hour: 'numeric', minute: '2-digit', hour12: false,
+                month: 'short', day: 'numeric',
+              })}
+              {isReady && a.timings?.total_s != null && ` · built in ${formatBuild(a.timings.total_s)}`}
+              {isFailed && (a.error ?? 'Failed')}
+              {isCancelled && 'Cancelled'}
+              {isReviewing && 'Awaiting review · click to open'}
+              {isWorking && (a.status === 'generating' ? `Generating · ${resolveStage(a).label.toLowerCase()}` : 'Queued · click to follow')}
+            </div>
+          </div>
         </button>
-        <button
-          ref={renameRef}
-          onClick={onRequestRename}
-          disabled={isWorking}
-          aria-label={`Rename ${a.title ?? a.prompt}`}
-          title={isWorking ? 'Rename once it has finished generating' : 'Rename'}
-          className={`${ROW_ACTION} hover:text-ink hover:bg-wash/[0.04] disabled:invisible`}
-        >
-          <PencilIcon />
-        </button>
-        <button
-          onClick={onRequestDelete}
-          aria-label={`Delete ${a.title ?? a.prompt}`}
-          title="Delete"
-          className={`${ROW_ACTION} hover:text-danger-bright hover:bg-danger/[0.08]`}
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-            <polyline points="3 6 5 6 21 6" />
-            <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6" />
-            <path d="M10 11v6M14 11v6" />
-          </svg>
-        </button>
+
+        <div className="flex items-center shrink-0">
+          <button
+            onClick={onFavourite}
+            aria-pressed={a.favourite}
+            aria-label={`Favourite ${a.title ?? a.prompt}`}
+            title="Favourite"
+            className={`${ROW_ACTION} aria-pressed:opacity-100 aria-pressed:text-accent-bright hover:text-accent-bright hover:bg-accent/[0.08]`}
+          >
+            <StarIcon filled={a.favourite} />
+          </button>
+          <button
+            ref={renameRef}
+            onClick={onRequestRename}
+            disabled={isWorking}
+            aria-label={`Rename ${a.title ?? a.prompt}`}
+            title={isWorking ? 'Rename once it has finished generating' : 'Rename'}
+            className={`${ROW_ACTION} hover:text-ink hover:bg-wash/[0.04] disabled:invisible`}
+          >
+            <PencilIcon />
+          </button>
+          <button
+            onClick={onRequestDelete}
+            aria-label={`Delete ${a.title ?? a.prompt}`}
+            title="Delete"
+            className={`${ROW_ACTION} hover:text-danger-bright hover:bg-danger/[0.08]`}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6M14 11v6" />
+            </svg>
+          </button>
+        </div>
       </div>
+
+      {(isFailed || isCancelled) && (
+        <button
+          onClick={async () => {
+            setRetrying(true)
+            await onRetry()
+            setRetrying(false)
+          }}
+          disabled={retrying}
+          aria-label={`Retry ${a.title ?? a.prompt}`}
+          className="text-[11px] text-accent-bright hover:text-accent-pale transition disabled:opacity-50"
+          style={{ marginLeft: 48, marginTop: 4, padding: '2px 0' }}
+        >
+          {retrying ? 'Retrying…' : 'Retry'}
+        </button>
+      )}
     </div>
   )
 }
