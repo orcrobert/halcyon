@@ -23,6 +23,7 @@ def test_index_is_paginated_and_newest_first(client, auth):
         "last_page": 1,
         "per_page": 20,
         "total": 3,
+        "next_cursor": None,
     }
     assert [row["prompt"] for row in body["data"]] == ["scene 2", "scene 1", "scene 0"]
 

@@ -22,7 +22,10 @@ import {
   pollAtmosphere,
   regenerateAtmosphere,
   reviseDecomposition,
+  updateAtmosphere,
 } from './api/atmospheres'
+import { keepNewerDetails } from './hooks/historyList'
+import { extractErrors } from './api/errors'
 import { deleteElement, regenerateElement } from './api/elements'
 import type { Atmosphere, DecompositionElement, EQBand, Element, ElementMixUpdate } from './types'
 import { getSettings } from './api/settings'
@@ -50,8 +53,9 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-function reconcileAtmosphere(prev: Atmosphere | null, next: Atmosphere): Atmosphere {
-  if (!prev || prev.id !== next.id) return next
+function reconcileAtmosphere(prev: Atmosphere | null, incoming: Atmosphere): Atmosphere {
+  if (!prev || prev.id !== incoming.id) return incoming
+  const next = keepNewerDetails(prev, incoming)
   if (sameJson(prev, next)) return prev
   if (!next.elements || !prev.elements) return next
   const previous = new Map(prev.elements.map((el) => [el.id, el]))
@@ -427,6 +431,26 @@ function AuthedApp() {
     activatePollFor(id)
   }, [stop, flushAll, activatePollFor])
 
+  const adoptTitle = useCallback((updated: Atmosphere) => {
+    setAtmosphere((prev) =>
+      prev?.id === updated.id
+        ? { ...prev, title: updated.title, updated_at: updated.updated_at }
+        : prev,
+    )
+  }, [])
+
+  const handleRenameScene = useCallback(async (title: string) => {
+    if (!atmosphere) return false
+    setActionError(null)
+    try {
+      adoptTitle(await updateAtmosphere(atmosphere.id, { title }))
+      return true
+    } catch (err) {
+      setActionError(extractErrors(err).message)
+      return false
+    }
+  }, [atmosphere, adoptTitle])
+
   const applyLevel = useCallback((element: Element, changes: ElementMixUpdate) => {
     if (changes.volume !== undefined) setVolume(element.label, changes.volume)
     if (changes.muted !== undefined) setMuted(element.label, changes.muted)
@@ -595,6 +619,7 @@ function AuthedApp() {
           onRegenerateElement={handleRegenerateElement}
           onDeleteElement={handleDeleteElement}
           onRegenerateScene={handleRegenerateScene}
+          onRename={handleRenameScene}
           onQualityChoice={handleQualityChoice}
           actionError={actionError}
           onDismissActionError={() => setActionError(null)}
@@ -628,6 +653,7 @@ function AuthedApp() {
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
         onOpenAtmosphere={handleOpenFromHistory}
+        onRenamed={adoptTitle}
       />
     </div>
   )
