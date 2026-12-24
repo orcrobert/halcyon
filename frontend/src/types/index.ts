@@ -136,6 +136,7 @@ export interface StyleReferenceUpload {
 export interface Atmosphere {
   id: number
   title: string | null
+  favourite: boolean
   prompt: string
   duration_s: number
   use_events: boolean
@@ -162,6 +163,7 @@ export interface PaginatedResponse<T> {
     last_page: number
     per_page: number
     total: number
+    next_cursor: string | null
   }
 }
 

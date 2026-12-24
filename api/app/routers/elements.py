@@ -14,6 +14,7 @@ from api.app.models.schemas import (
 )
 from api.app.models.tables import Element, User, utcnow
 from api.app.services import storage
+from api.app.services.mix import can_reset, reset_mix
 
 router = APIRouter(prefix="/api/elements", tags=["elements"])
 
@@ -114,13 +115,14 @@ def reset(
 ) -> Envelope[ElementOut]:
     element = owned_element(session, user, element_id)
 
-    element.volume = element.original_volume
-    element.pan = element.original_pan
-    element.depth = element.original_depth
-    element.eq_json = element.original_eq_json
-    element.tuning_hz = 440.0
-    element.muted = None
+    if not can_reset(element):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This layer cannot be reset right now.",
+        )
 
+    reset_mix(element)
+    element.atmosphere.updated_at = utcnow()
     session.add(element)
     session.commit()
     session.refresh(element)

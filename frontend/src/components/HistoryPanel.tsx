@@ -1,13 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
-import { listAtmospheres, deleteAtmosphere, retryAtmosphere } from '../api/atmospheres'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { deleteAtmosphere, retryAtmosphere, updateAtmosphere } from '../api/atmospheres'
 import { extractErrors } from '../api/errors'
+import { useHistoryList } from '../hooks/useHistoryList'
 import type { Atmosphere } from '../types'
 import { resolveStage } from '../stages'
+import { PencilIcon, StarIcon } from './Icons'
+import { RenameField } from './RenameField'
+
+const SEARCH_DEBOUNCE_MS = 250
 
 interface Props {
   open: boolean
   onClose: () => void
   onOpenAtmosphere: (id: number) => void
+  onRenamed: (atmosphere: Atmosphere) => void
 }
 
 interface Group {
@@ -16,7 +22,7 @@ interface Group {
 }
 
 function timestampOf(a: Atmosphere): number {
-  return new Date(a.generated_at ?? a.created_at).getTime()
+  return new Date(a.created_at).getTime()
 }
 
 function formatBuild(seconds: number): string {
@@ -53,12 +59,17 @@ function groupByDate(items: Atmosphere[]): Group[] {
     .map(([label, list]) => ({ label, items: list }))
 }
 
-export function HistoryPanel({ open, onClose, onOpenAtmosphere }: Props) {
-  const [items, setItems] = useState<Atmosphere[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+export function HistoryPanel({ open, onClose, onOpenAtmosphere, onRenamed }: Props) {
+  const [actionError, setActionError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
+  const [search, setSearch] = useState('')
+  const [favouritesOnly, setFavouritesOnly] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState<number | null>(null)
+  const [editing, setEditing] = useState<number | null>(null)
+  const busyFavourites = useRef(new Set<number>())
+  const filterRef = useRef<HTMLButtonElement>(null)
+  const history = useHistoryList(open, search, favouritesOnly)
+  const { items, total, loading, error, hasMore } = history
   const [visible, setVisible] = useState(false)
   const [mounted, setMounted] = useState(false)
   const [isMobile, setIsMobile] = useState(false)
@@ -83,22 +94,20 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere }: Props) {
       }
     } else {
       setVisible(false)
-      const t = setTimeout(() => setMounted(false), 260)
+      const t = setTimeout(() => {
+        setMounted(false)
+        setEditing(null)
+        setConfirmingDelete(null)
+        setActionError(null)
+      }, 260)
       return () => clearTimeout(t)
     }
   }, [open])
 
   useEffect(() => {
-    if (!open) return
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-    listAtmospheres()
-      .then((res) => { if (!cancelled) setItems(res.data) })
-      .catch((e) => { if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load') })
-      .finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
-  }, [open])
+    const t = setTimeout(() => setSearch(query.trim()), SEARCH_DEBOUNCE_MS)
+    return () => clearTimeout(t)
+  }, [query])
 
   useEffect(() => {
     if (!open) return
@@ -109,36 +118,65 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere }: Props) {
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const sorted = [...items].sort((a, b) => timestampOf(b) - timestampOf(a))
-    if (!q) return sorted
-    return sorted.filter((a) =>
-      (a.title ?? '').toLowerCase().includes(q) ||
-      a.prompt.toLowerCase().includes(q),
-    )
-  }, [items, query])
+  const groups = useMemo(() => groupByDate(items), [items])
+  const filtering = search !== '' || favouritesOnly
 
-  const groups = useMemo(() => groupByDate(filtered), [filtered])
-
-  async function handleDelete(id: number) {
-    const prev = items
-    setItems(items.filter((a) => a.id !== id))
+  async function handleDelete(item: Atmosphere) {
     setConfirmingDelete(null)
+    setActionError(null)
+    if (items.length === 1 && hasMore) void history.loadMore()
+    history.remove(item.id)
     try {
-      await deleteAtmosphere(id)
+      await deleteAtmosphere(item.id)
     } catch (e) {
-      setItems(prev)
-      setError(e instanceof Error ? e.message : 'Delete failed')
+      history.restore(item)
+      setActionError(extractErrors(e).message)
+    }
+  }
+
+  async function handleFavourite(item: Atmosphere) {
+    if (busyFavourites.current.has(item.id)) return
+    busyFavourites.current.add(item.id)
+    setActionError(null)
+    const favourite = !item.favourite
+    const leaving = favouritesOnly && !favourite
+    if (leaving) {
+      history.drop(item.id)
+      filterRef.current?.focus()
+    } else {
+      history.patch(item.id, { favourite })
+    }
+    try {
+      await updateAtmosphere(item.id, { favourite })
+    } catch (e) {
+      if (leaving) history.restore(item)
+      else history.patch(item.id, { favourite: item.favourite })
+      setActionError(extractErrors(e).message)
+    } finally {
+      busyFavourites.current.delete(item.id)
+    }
+  }
+
+  async function handleRename(id: number, title: string) {
+    setActionError(null)
+    try {
+      const updated = await updateAtmosphere(id, { title })
+      history.patch(id, { title: updated.title, updated_at: updated.updated_at })
+      onRenamed(updated)
+      return true
+    } catch (e) {
+      setActionError(extractErrors(e).message)
+      return false
     }
   }
 
   async function handleRetry(id: number) {
+    setActionError(null)
     try {
       await retryAtmosphere(id)
       onOpenAtmosphere(id)
     } catch (e) {
-      setError(extractErrors(e).message)
+      setActionError(extractErrors(e).message)
     }
   }
 
@@ -205,8 +243,8 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere }: Props) {
           </button>
         </header>
 
-        <div style={{ padding: '0 22px 18px 22px' }}>
-          <div className="relative">
+        <div className="flex items-center gap-2" style={{ padding: '0 22px 18px 22px' }}>
+          <div className="relative flex-1 min-w-0">
             <svg
               className="absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-faint pointer-events-none"
               width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"
@@ -217,31 +255,56 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere }: Props) {
             <input
               type="text"
               value={query}
+              maxLength={200}
               onChange={(e) => setQuery(e.target.value)}
+              aria-label="Search atmospheres"
               placeholder="Search atmospheres..."
               className="w-full bg-surface border border-line rounded-xl text-ink placeholder:text-ink-ghost text-[13px] outline-none focus:border-accent/40 transition-colors"
               style={{ padding: '10px 14px 10px 38px', fontFamily: 'inherit' }}
             />
           </div>
+          <button
+            ref={filterRef}
+            onClick={() => setFavouritesOnly((v) => !v)}
+            aria-pressed={favouritesOnly}
+            aria-label="Show favourites only"
+            title="Show favourites only"
+            className="shrink-0 w-10 h-10 rounded-xl flex items-center justify-center border border-line text-ink-muted hover:text-ink aria-pressed:border-accent/40 aria-pressed:bg-accent/[0.08] aria-pressed:text-accent-bright transition"
+          >
+            <StarIcon filled={favouritesOnly} size={14} />
+          </button>
         </div>
+
+        {actionError && (
+          <p role="alert" className="text-[12px] text-danger-bright" style={{ padding: '0 22px 10px 22px' }}>{actionError}</p>
+        )}
 
         <div
           className="flex-1 overflow-y-auto"
           style={{ scrollbarWidth: 'thin', scrollbarColor: 'var(--color-line) transparent', padding: '4px 14px 14px 14px' }}
         >
-          {loading && (
-            <div className="flex flex-col gap-2.5 px-2 pt-2">
+          {loading && items.length === 0 && (
+            <div className="flex flex-col gap-2.5 px-2 pt-2" role="status" aria-label="Loading history">
               {[0, 1, 2].map((i) => (
                 <div key={i} className="h-[60px] rounded-xl animate-pulse" style={{ background: 'color-mix(in srgb, var(--color-wash) 2.5%, transparent)' }} />
               ))}
             </div>
           )}
 
-          {error && !loading && (
-            <p className="px-2 py-4 text-[13px] text-danger-bright">{error}</p>
+          {error && (
+            <div className="flex flex-col items-start gap-2" style={{ padding: '16px 8px' }}>
+              <p role="alert" className="text-[13px] text-danger-bright">{error}</p>
+              <button
+                onClick={history.retry}
+                className="text-[12px] text-ink-dim hover:text-ink border border-line rounded-lg transition"
+                style={{ padding: '6px 12px', fontFamily: 'inherit' }}
+              >
+                Try again
+              </button>
+            </div>
           )}
 
-          {!loading && !error && items.length === 0 && (
+          {!loading && !error && !hasMore && items.length === 0 && !filtering && (
             <div className="px-4 pt-16 flex flex-col items-center text-center gap-4">
               <div className="w-14 h-14 rounded-2xl bg-surface border border-line flex items-center justify-center">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" className="text-ink-ghost">
@@ -255,12 +318,15 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere }: Props) {
             </div>
           )}
 
-          {!loading && !error && items.length > 0 && filtered.length === 0 && (
-            <p className="px-4 py-10 text-center text-[12px] text-ink-faint">
-              No matches for "{query}"
+          {!loading && !error && !hasMore && items.length === 0 && filtering && (
+            <p className="px-4 py-10 text-center text-[12px] text-ink-faint break-words">
+              {search
+                ? `No ${favouritesOnly ? 'favourites' : 'matches'} for "${search}"`
+                : 'No favourites yet. Star a scene to keep it here.'}
             </p>
           )}
 
+          <div className={loading ? 'opacity-50 transition-opacity' : 'transition-opacity'} aria-busy={loading}>
           {groups.map((group) => (
             <section key={group.label} className="pb-3">
               <div style={{ padding: '14px 10px 8px 10px' }}>
@@ -274,24 +340,47 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere }: Props) {
                     key={a.id}
                     atmosphere={a}
                     confirming={confirmingDelete === a.id}
+                    editing={editing === a.id}
                     onOpen={() => onOpenAtmosphere(a.id)}
+                    onFavourite={() => handleFavourite(a)}
+                    onRequestRename={() => setEditing(a.id)}
+                    onCloseRename={() => setEditing(null)}
+                    onRename={(title) => handleRename(a.id, title)}
                     onRetry={() => handleRetry(a.id)}
                     onRequestDelete={() => setConfirmingDelete(a.id)}
                     onCancelDelete={() => setConfirmingDelete(null)}
-                    onConfirmDelete={() => handleDelete(a.id)}
+                    onConfirmDelete={() => handleDelete(a)}
                   />
                 ))}
               </div>
             </section>
           ))}
+          </div>
+
+          {hasMore && !error && !loading && (
+            <div className="flex flex-col items-center gap-2" style={{ padding: '4px 8px 8px 8px' }}>
+              {history.moreError && (
+                <p role="alert" className="text-[12px] text-danger-bright">{history.moreError}</p>
+              )}
+              <button
+                onClick={() => void history.loadMore()}
+                aria-disabled={history.loadingMore}
+                className="w-full text-[12px] text-ink-dim hover:text-ink border border-line rounded-xl aria-disabled:opacity-50 transition"
+                style={{ padding: '9px 12px', fontFamily: 'inherit' }}
+              >
+                {history.loadingMore ? 'Loading…' : 'Load more'}
+              </button>
+            </div>
+          )}
         </div>
 
-        {!loading && items.length > 0 && (
+        {!error && total > 0 && (
           <footer
+            aria-live="polite"
             className="border-t border-line-soft text-[11px] text-ink-ghost"
             style={{ padding: '14px 22px' }}
           >
-            {items.length} atmosphere{items.length === 1 ? '' : 's'}
+            {countLabel(total, search !== '', favouritesOnly)}
           </footer>
         )}
       </aside>
@@ -299,18 +388,43 @@ export function HistoryPanel({ open, onClose, onOpenAtmosphere }: Props) {
   )
 }
 
+function countLabel(total: number, searching: boolean, favouritesOnly: boolean): string {
+  const one = total === 1
+  if (searching) return `${total} ${one ? 'match' : 'matches'}${favouritesOnly ? ' in favourites' : ''}`
+  if (favouritesOnly) return `${total} ${one ? 'favourite' : 'favourites'}`
+  return `${total} atmosphere${one ? '' : 's'}`
+}
+
+const ROW_ACTION =
+  'w-7 h-7 rounded-lg flex items-center justify-center text-ink-muted opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 max-sm:opacity-100 [@media(hover:none)]:opacity-100 transition'
+
 interface RowProps {
   atmosphere: Atmosphere
   confirming: boolean
+  editing: boolean
   onOpen: () => void
+  onFavourite: () => void
+  onRequestRename: () => void
+  onCloseRename: () => void
+  onRename: (title: string) => Promise<boolean>
   onRetry: () => Promise<void>
   onRequestDelete: () => void
   onCancelDelete: () => void
   onConfirmDelete: () => void
 }
 
-function HistoryRow({ atmosphere: a, confirming, onOpen, onRetry, onRequestDelete, onCancelDelete, onConfirmDelete }: RowProps) {
+function HistoryRow({
+  atmosphere: a, confirming, editing, onOpen, onFavourite, onRequestRename, onCloseRename, onRename,
+  onRetry, onRequestDelete, onCancelDelete, onConfirmDelete,
+}: RowProps) {
   const [retrying, setRetrying] = useState(false)
+  const renameRef = useRef<HTMLButtonElement>(null)
+  const wasEditing = useRef(false)
+
+  useEffect(() => {
+    if (wasEditing.current && !editing) renameRef.current?.focus()
+    wasEditing.current = editing
+  }, [editing])
   const isReady = a.status === 'ready'
   const isFailed = a.status === 'failed'
   const isWorking = a.status === 'pending' || a.status === 'generating'
@@ -378,6 +492,14 @@ function HistoryRow({ atmosphere: a, confirming, onOpen, onRetry, onRequestDelet
     )
   }
 
+  if (editing) {
+    return (
+      <div className="rounded-xl bg-wash/[0.03]" style={{ padding: '10px 12px' }}>
+        <RenameField initial={a.title ?? a.prompt} onSave={onRename} onClose={onCloseRename} />
+      </div>
+    )
+  }
+
   return (
     <div
       className="group relative rounded-xl transition-colors"
@@ -385,55 +507,91 @@ function HistoryRow({ atmosphere: a, confirming, onOpen, onRetry, onRequestDelet
       onMouseEnter={(e) => { e.currentTarget.style.background = 'color-mix(in srgb, var(--color-wash) 3%, transparent)' }}
       onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
     >
-      <button
-        onClick={onOpen}
-        className="w-full text-left flex items-start gap-3"
-      >
-        <div
-          className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center mt-0.5"
-          style={{
-            background: isReady ? 'color-mix(in srgb, var(--color-accent) 8%, transparent)' : isFailed ? 'color-mix(in srgb, var(--color-danger) 6%, transparent)' : 'color-mix(in srgb, var(--color-band-gamma) 6%, transparent)',
-            border: `1px solid ${isReady ? 'color-mix(in srgb, var(--color-accent) 15%, transparent)' : isFailed ? 'color-mix(in srgb, var(--color-danger) 15%, transparent)' : 'color-mix(in srgb, var(--color-band-gamma) 15%, transparent)'}`,
-          }}
+      <div className="flex items-center gap-1">
+        <button
+          onClick={onOpen}
+          className="flex-1 min-w-0 text-left flex items-start gap-3"
         >
-          {isReviewing ? (
-            <span className="w-1.5 h-1.5 rounded-full bg-accent-bright animate-pulse" />
-          ) : isWorking ? (
-            <span className="w-1.5 h-1.5 rounded-full bg-warn animate-pulse" />
-          ) : isFailed ? (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-danger-bright/70">
-              <circle cx="12" cy="12" r="10" />
-              <line x1="12" y1="8" x2="12" y2="12" />
-              <line x1="12" y1="16" x2="12.01" y2="16" />
-            </svg>
-          ) : isCancelled ? (
-            <span className="w-2.5 h-0.5 rounded-full bg-ink-faint" />
-          ) : (
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-accent-bright">
-              <path d="M9 18V5l12-2v13" />
-              <circle cx="6" cy="18" r="3" />
-              <circle cx="18" cy="16" r="3" />
-            </svg>
-          )}
-        </div>
+          <div
+            className="shrink-0 w-9 h-9 rounded-xl flex items-center justify-center mt-0.5"
+            style={{
+              background: isReady ? 'color-mix(in srgb, var(--color-accent) 8%, transparent)' : isFailed ? 'color-mix(in srgb, var(--color-danger) 6%, transparent)' : 'color-mix(in srgb, var(--color-band-gamma) 6%, transparent)',
+              border: `1px solid ${isReady ? 'color-mix(in srgb, var(--color-accent) 15%, transparent)' : isFailed ? 'color-mix(in srgb, var(--color-danger) 15%, transparent)' : 'color-mix(in srgb, var(--color-band-gamma) 15%, transparent)'}`,
+            }}
+          >
+            {isReviewing ? (
+              <span className="w-1.5 h-1.5 rounded-full bg-accent-bright animate-pulse" />
+            ) : isWorking ? (
+              <span className="w-1.5 h-1.5 rounded-full bg-warn animate-pulse" />
+            ) : isFailed ? (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-danger-bright/70">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            ) : isCancelled ? (
+              <span className="w-2.5 h-0.5 rounded-full bg-ink-faint" />
+            ) : (
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className="text-accent-bright">
+                <path d="M9 18V5l12-2v13" />
+                <circle cx="6" cy="18" r="3" />
+                <circle cx="18" cy="16" r="3" />
+              </svg>
+            )}
+          </div>
 
-        <div className="flex-1 min-w-0" style={{ paddingRight: '28px' }}>
-          <div className={`text-[13px] truncate leading-snug ${isReady ? 'text-ink' : 'text-ink-muted'}`}>
-            {a.title ?? a.prompt}
+          <div className="flex-1 min-w-0">
+            <div className={`text-[13px] truncate leading-snug ${isReady ? 'text-ink' : 'text-ink-muted'}`}>
+              {a.title ?? a.prompt}
+            </div>
+            <div className="text-[11px] text-ink-faint truncate" style={{ marginTop: '3px' }}>
+              {isReady && new Date(a.generated_at ?? a.created_at).toLocaleString(undefined, {
+                hour: 'numeric', minute: '2-digit', hour12: false,
+                month: 'short', day: 'numeric',
+              })}
+              {isReady && a.timings?.total_s != null && ` · built in ${formatBuild(a.timings.total_s)}`}
+              {isFailed && (a.error ?? 'Failed')}
+              {isCancelled && 'Cancelled'}
+              {isReviewing && 'Awaiting review · click to open'}
+              {isWorking && (a.status === 'generating' ? `Generating · ${resolveStage(a).label.toLowerCase()}` : 'Queued · click to follow')}
+            </div>
           </div>
-          <div className="text-[11px] text-ink-faint truncate" style={{ marginTop: '3px' }}>
-            {isReady && new Date(a.generated_at ?? a.created_at).toLocaleString(undefined, {
-              hour: 'numeric', minute: '2-digit', hour12: false,
-              month: 'short', day: 'numeric',
-            })}
-            {isReady && a.timings?.total_s != null && ` · built in ${formatBuild(a.timings.total_s)}`}
-            {isFailed && (a.error ?? 'Failed')}
-            {isCancelled && 'Cancelled'}
-            {isReviewing && 'Awaiting review · click to open'}
-            {isWorking && (a.status === 'generating' ? `Generating · ${resolveStage(a).label.toLowerCase()}` : 'Queued · click to follow')}
-          </div>
+        </button>
+
+        <div className="flex items-center shrink-0">
+          <button
+            onClick={onFavourite}
+            aria-pressed={a.favourite}
+            aria-label={`Favourite ${a.title ?? a.prompt}`}
+            title="Favourite"
+            className={`${ROW_ACTION} aria-pressed:opacity-100 aria-pressed:text-accent-bright hover:text-accent-bright hover:bg-accent/[0.08]`}
+          >
+            <StarIcon filled={a.favourite} />
+          </button>
+          <button
+            ref={renameRef}
+            onClick={onRequestRename}
+            disabled={isWorking}
+            aria-label={`Rename ${a.title ?? a.prompt}`}
+            title={isWorking ? 'Rename once it has finished generating' : 'Rename'}
+            className={`${ROW_ACTION} hover:text-ink hover:bg-wash/[0.04] disabled:invisible`}
+          >
+            <PencilIcon />
+          </button>
+          <button
+            onClick={onRequestDelete}
+            aria-label={`Delete ${a.title ?? a.prompt}`}
+            title="Delete"
+            className={`${ROW_ACTION} hover:text-danger-bright hover:bg-danger/[0.08]`}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6" />
+              <path d="M10 11v6M14 11v6" />
+            </svg>
+          </button>
         </div>
-      </button>
+      </div>
 
       {(isFailed || isCancelled) && (
         <button
@@ -450,18 +608,6 @@ function HistoryRow({ atmosphere: a, confirming, onOpen, onRetry, onRequestDelet
           {retrying ? 'Retrying…' : 'Retry'}
         </button>
       )}
-
-      <button
-        onClick={(e) => { e.stopPropagation(); onRequestDelete() }}
-        className="absolute top-1/2 -translate-y-1/2 right-2 w-7 h-7 rounded-lg flex items-center justify-center opacity-0 group-hover:opacity-100 text-ink-muted hover:text-danger-bright hover:bg-danger/[0.08] transition"
-        aria-label="Delete"
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-          <polyline points="3 6 5 6 21 6" />
-          <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6" />
-          <path d="M10 11v6M14 11v6" />
-        </svg>
-      </button>
     </div>
   )
 }

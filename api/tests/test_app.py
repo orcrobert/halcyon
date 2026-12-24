@@ -57,6 +57,7 @@ def test_the_api_surface_is_the_documented_one(client):
         "/api/atmospheres/{atmosphere_id}/decomposition",
         "/api/atmospheres/{atmosphere_id}/decomposition/revise",
         "/api/atmospheres/{atmosphere_id}/quality/dismiss",
+        "/api/atmospheres/{atmosphere_id}/reset",
         "/api/elements/{element_id}",
         "/api/elements/{element_id}/reset",
         "/api/elements/{element_id}/regenerate",

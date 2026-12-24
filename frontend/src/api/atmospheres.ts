@@ -6,9 +6,23 @@ interface AtmosphereResponse {
   data: Atmosphere
 }
 
-export async function listAtmospheres(): Promise<PaginatedResponse<Atmosphere>> {
-  const { data } = await api.get<PaginatedResponse<Atmosphere>>('/api/atmospheres')
+export async function listAtmospheres({ q, favourite, cursor }: {
+  q?: string
+  favourite?: boolean
+  cursor?: string
+} = {}): Promise<PaginatedResponse<Atmosphere>> {
+  const { data } = await api.get<PaginatedResponse<Atmosphere>>('/api/atmospheres', {
+    params: { q: q || undefined, favourite: favourite || undefined, cursor },
+  })
   return data
+}
+
+export async function updateAtmosphere(
+  id: number,
+  changes: { title?: string; favourite?: boolean },
+): Promise<Atmosphere> {
+  const { data } = await api.patch<AtmosphereResponse>(`/api/atmospheres/${id}`, changes)
+  return data.data
 }
 
 export async function createAtmosphere(payload: {
@@ -43,6 +57,11 @@ export async function regenerateAtmosphere(id: number): Promise<Atmosphere> {
   const { data } = await api.post<AtmosphereResponse>(
     `/api/atmospheres/${id}/regenerate`,
   )
+  return data.data
+}
+
+export async function resetAtmosphere(id: number): Promise<Atmosphere> {
+  const { data } = await api.post<AtmosphereResponse>(`/api/atmospheres/${id}/reset`)
   return data.data
 }
 

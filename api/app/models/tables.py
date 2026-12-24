@@ -132,6 +132,7 @@ class Atmosphere(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
     title: str | None = None
+    favourite: bool | None = None
     prompt: str
     duration_s: int | None = DEFAULT_DURATION_S
     use_events: bool | None = None

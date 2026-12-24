@@ -10,9 +10,9 @@ import { ReviewLayersModal } from './components/ReviewLayersModal'
 import { AccountView, type SectionId } from './components/AccountView'
 import { DeployToast } from './components/DeployToast'
 import { UpdateToast } from './components/UpdateToast'
-import { useAudioEngine, isCanonicalBand, sliderBands, type EQState } from './hooks/useAudioEngine'
+import { useAudioEngine, buildEQState, isCanonicalBand, sliderBands, type EQState } from './hooks/useAudioEngine'
 import { useDebouncedPatcher } from './hooks/useDebouncedPatcher'
-import { muteChange, sceneTuning, volumeChange } from './hooks/mixState'
+import { mixOf, muteChange, sceneTuning, volumeChange } from './hooks/mixState'
 import type { StyleClip } from './hooks/styleClip'
 import {
   cancelAtmosphere,
@@ -24,10 +24,14 @@ import {
   getAtmosphereSteadily,
   pollAtmosphere,
   regenerateAtmosphere,
+  resetAtmosphere,
   retryAtmosphere,
   reviseDecomposition,
+  updateAtmosphere,
 } from './api/atmospheres'
-import { deleteElement, regenerateElement } from './api/elements'
+import { keepNewerDetails } from './hooks/historyList'
+import { extractErrors } from './api/errors'
+import { deleteElement, regenerateElement, resetElement } from './api/elements'
 import type { Atmosphere, DecompositionElement, EQBand, Element, ElementMixUpdate } from './types'
 import { getSettings } from './api/settings'
 import { DEFAULT_THEME, applyTheme, storeTheme } from './themes'
@@ -54,8 +58,9 @@ function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-function reconcileAtmosphere(prev: Atmosphere | null, next: Atmosphere): Atmosphere {
-  if (!prev || prev.id !== next.id) return next
+function reconcileAtmosphere(prev: Atmosphere | null, incoming: Atmosphere): Atmosphere {
+  if (!prev || prev.id !== incoming.id) return incoming
+  const next = keepNewerDetails(prev, incoming)
   if (sameJson(prev, next)) return prev
   if (!next.elements || !prev.elements) return next
   const previous = new Map(prev.elements.map((el) => [el.id, el]))
@@ -123,13 +128,13 @@ function AuthedApp() {
 
   const {
     load, start, pause, setVolume, setMuted, setEQ, setPan, setDepth,
-    setTuning, setEventInterval, stop, forget, exportMix, getAnalyser,
+    setTuning, setEventInterval, applyMix, stop, forget, exportMix, getAnalyser,
     startAnimate, stopAnimate,
     startBinaural, stopBinaural, setBinauralFreqs,
   } = useAudioEngine()
 
 
-  const { enqueue, flushAll, flushAllSync } = useDebouncedPatcher()
+  const { enqueue, flushAll, replaceMix, flushAllSync } = useDebouncedPatcher()
 
   const labelToId = useMemo(() => {
     const map = new Map<string, number>()
@@ -173,11 +178,12 @@ function AuthedApp() {
       setMuted(el.label, el.muted)
       setPan(el.label, el.pan)
       setDepth(el.label, el.depth)
+      setEQ(el.label, buildEQState(el.eq_json ?? undefined))
       if (el.playback === 'oneshot' && el.interval_min_s !== null && el.interval_max_s !== null) {
         setEventInterval(el.label, el.interval_min_s, el.interval_max_s)
       }
     }
-  }, [load, setTuning, setVolume, setMuted, setPan, setDepth, setEventInterval])
+  }, [load, setTuning, setVolume, setMuted, setPan, setDepth, setEQ, setEventInterval])
 
   const activatePollFor = useCallback(async (id: number) => {
     pollAbortRef.current?.abort()
@@ -467,21 +473,45 @@ function AuthedApp() {
     activatePollFor(id)
   }, [stop, flushAll, activatePollFor])
 
-  const applyLevel = useCallback((element: Element, changes: ElementMixUpdate) => {
-    if (changes.volume !== undefined) setVolume(element.label, changes.volume)
-    if (changes.muted !== undefined) setMuted(element.label, changes.muted)
-    enqueue(element.id, changes)
+  const adoptTitle = useCallback((updated: Atmosphere) => {
+    setAtmosphere((prev) =>
+      prev?.id === updated.id
+        ? { ...prev, title: updated.title, updated_at: updated.updated_at }
+        : prev,
+    )
+  }, [])
+
+  const handleRenameScene = useCallback(async (title: string) => {
+    if (!atmosphere) return false
+    setActionError(null)
+    try {
+      adoptTitle(await updateAtmosphere(atmosphere.id, { title }))
+      return true
+    } catch (err) {
+      setActionError(extractErrors(err).message)
+      return false
+    }
+  }, [atmosphere, adoptTitle])
+
+  const patchElement = useCallback((id: number, changes: Partial<Element>) => {
     setAtmosphere((prev) =>
       prev
         ? {
             ...prev,
             elements: (prev.elements ?? []).map((e) =>
-              e.id === element.id ? { ...e, ...changes } : e,
+              e.id === id ? { ...e, ...changes } : e,
             ),
           }
         : prev,
     )
-  }, [setVolume, setMuted, enqueue])
+  }, [])
+
+  const applyLevel = useCallback((element: Element, changes: ElementMixUpdate) => {
+    if (changes.volume !== undefined) setVolume(element.label, changes.volume)
+    if (changes.muted !== undefined) setMuted(element.label, changes.muted)
+    enqueue(element.id, changes)
+    patchElement(element.id, changes)
+  }, [setVolume, setMuted, enqueue, patchElement])
 
   const handleVolumeChange = useCallback((label: string, volume: number) => {
     const element = labelToElement.get(label)
@@ -497,21 +527,29 @@ function AuthedApp() {
     setEQ(label, eq)
     const id = labelToId.get(label)
     if (id !== undefined) {
-      enqueue(id, { eq_json: eqStateToBands(eq, labelToBands.get(label)) })
+      const eq_json = eqStateToBands(eq, labelToBands.get(label))
+      enqueue(id, { eq_json })
+      patchElement(id, { eq_json })
     }
-  }, [setEQ, enqueue, labelToId, labelToBands])
+  }, [setEQ, enqueue, patchElement, labelToId, labelToBands])
 
   const handlePanChange = useCallback((label: string, pan: number) => {
     setPan(label, pan)
     const id = labelToId.get(label)
-    if (id !== undefined) enqueue(id, { pan })
-  }, [setPan, enqueue, labelToId])
+    if (id !== undefined) {
+      enqueue(id, { pan })
+      patchElement(id, { pan })
+    }
+  }, [setPan, enqueue, patchElement, labelToId])
 
   const handleDepthChange = useCallback((label: string, depth: number) => {
     setDepth(label, depth)
     const id = labelToId.get(label)
-    if (id !== undefined) enqueue(id, { depth })
-  }, [setDepth, enqueue, labelToId])
+    if (id !== undefined) {
+      enqueue(id, { depth })
+      patchElement(id, { depth })
+    }
+  }, [setDepth, enqueue, patchElement, labelToId])
 
   const handleIntervalChange = useCallback((label: string, minS: number, maxS: number) => {
     setEventInterval(label, minS, maxS)
@@ -531,6 +569,41 @@ function AuthedApp() {
         : prev,
     )
   }, [setTuning, enqueue, elementIds])
+
+  const showMix = useCallback((elements: Element[]) => {
+    for (const element of elements) {
+      applyMix(element)
+      patchElement(element.id, mixOf(element))
+    }
+  }, [applyMix, patchElement])
+
+  const resetMix = useCallback(async (
+    atmosphereId: number,
+    ids: number[],
+    request: () => Promise<Element[]>,
+  ) => {
+    setActionError(null)
+    try {
+      showMix(await replaceMix(ids, request))
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Could not reset the mix.')
+      try {
+        showMix((await getAtmosphereSteadily(atmosphereId)).elements ?? [])
+      } catch {}
+    }
+  }, [replaceMix, showMix])
+
+  const handleResetElement = useCallback(async (element: Element) => {
+    if (!atmosphere) return
+    await resetMix(atmosphere.id, [element.id], async () => [await resetElement(element.id)])
+  }, [atmosphere, resetMix])
+
+  const handleResetScene = useCallback(async () => {
+    if (!atmosphere) return
+    await resetMix(atmosphere.id, elementIds, async () =>
+      (await resetAtmosphere(atmosphere.id)).elements ?? [],
+    )
+  }, [atmosphere, elementIds, resetMix])
 
   const handleBinauralToggle = useCallback(() => {
     if (binauralActive) {
@@ -642,9 +715,12 @@ function AuthedApp() {
           onTuningChange={handleTuningChange}
           onExport={(seconds) => exportMix(atmosphere.title ?? `atmosphere-${atmosphere.id}`, seconds)}
           onReset={handleNewAtmosphere}
+          onResetElement={handleResetElement}
+          onResetScene={handleResetScene}
           onRegenerateElement={handleRegenerateElement}
           onDeleteElement={handleDeleteElement}
           onRegenerateScene={handleRegenerateScene}
+          onRename={handleRenameScene}
           onQualityChoice={handleQualityChoice}
           actionError={actionError}
           onDismissActionError={() => setActionError(null)}
@@ -678,6 +754,7 @@ function AuthedApp() {
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
         onOpenAtmosphere={handleOpenFromHistory}
+        onRenamed={adoptTitle}
       />
     </div>
   )

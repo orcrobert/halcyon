@@ -212,6 +212,8 @@ On the dashboard every layer is a strip:
   in the background and the strip comes back when it is done.
 - **Delete** (trash, click twice): permanent, the row and its WAV are gone. The
   last layer cannot be deleted.
+- **Reset mix** (layer menu): back to the automatic volume, pan, depth and EQ,
+  and unmuted. Offered only once something differs; tuning and density stay.
 
 For the whole scene:
 
@@ -220,6 +222,8 @@ For the whole scene:
 - **Binaural beats**: a sine pair under the mix (default 200/208 Hz, ten
   presets).
 - **Animate**: slow autonomous drift of pan, volume and depth.
+- **Reset mix** (next to mute all, click twice): the same reset on every layer.
+  It discards your mix edits and is not available while a layer regenerates.
 - **Export**: render 30 s, 1, 2 or 5 minutes of the current mix to a WAV. The
   same length always renders the same file. It uses the levels you set, also
   while paused; the drift of Animate is not rendered.
@@ -228,7 +232,11 @@ For the whole scene:
 - **Quality warnings**: clips flagged for clipping, bursts, dropouts, harshness
   or a loop-seam jump are listed; re-render them or keep them.
 
-**History** reopens any previous soundscape; edits persist server-side.
+**History** reopens any previous soundscape; edits persist server-side. It
+lists 20 scenes at a time (**Load more** for older ones), searches titles and
+prompts across all of them, and each row can be starred, renamed or deleted. The
+star beside the search box shows favourites only. A scene can also be renamed
+beside its title, once it has finished generating.
 
 ### 5.3 Account
 

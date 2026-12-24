@@ -9,8 +9,11 @@ import { BinauralModal } from './BinauralModal'
 import { PromptModal } from './PromptModal'
 import { RegenerateModal } from './RegenerateModal'
 import { QualityModal } from './QualityModal'
+import { ResetSceneButton } from './ResetSceneButton'
 import { anyBusy, flaggedLayers } from '../quality'
 import { useIsMobile } from '../hooks/useIsMobile'
+import { PencilIcon } from './Icons'
+import { RenameField } from './RenameField'
 
 const HEADER_BUTTON = 'flex items-center justify-center gap-2 text-[12px] font-medium text-ink-dim hover:text-ink border border-line hover:border-line-active transition-all duration-150 disabled:opacity-40 disabled:cursor-not-allowed'
 
@@ -120,6 +123,8 @@ interface Props {
   onTuningChange: (freqHz: number) => void
   onExport: (seconds: number) => Promise<void>
   onReset: () => void
+  onResetElement: (element: Element) => Promise<void>
+  onResetScene: () => Promise<void>
   onRegenerateElement: (element: Element, feedback: string) => Promise<void>
   onDeleteElement: (element: Element) => Promise<void>
   onRegenerateScene: () => Promise<void>
@@ -132,6 +137,7 @@ interface Props {
   onBinauralPreset: (beatHz: number) => void
   onBinauralLeftHz: (hz: number) => void
   onBinauralRightHz: (hz: number) => void
+  onRename: (title: string) => Promise<boolean>
   binauralActive: boolean
   binauralBeatHz: number
   binauralLeftHz: number
@@ -141,7 +147,7 @@ interface Props {
 export function DashboardView({
   session, playing, getAnalyser, onPlayPause,
   onVolumeChange, onMuteChange, onEQChange, onPanChange, onDepthChange, onIntervalChange, onTuningChange,
-  onExport, onReset, onRegenerateElement, onDeleteElement, onRegenerateScene, onQualityChoice,
+  onExport, onReset, onRename, onResetElement, onResetScene, onRegenerateElement, onDeleteElement, onRegenerateScene, onQualityChoice,
   actionError, onDismissActionError,
   onStartAnimate, onStopAnimate,
   onBinauralToggle, onBinauralPreset, onBinauralLeftHz, onBinauralRightHz,
@@ -151,6 +157,14 @@ export function DashboardView({
   const isMobile = useIsMobile()
   const binauralBtnRef = useRef<HTMLButtonElement>(null)
   const [promptOpen, setPromptOpen] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const renameRef = useRef<HTMLButtonElement>(null)
+  const wasRenaming = useRef(false)
+
+  useEffect(() => {
+    if (wasRenaming.current && !renaming) renameRef.current?.focus()
+    wasRenaming.current = renaming
+  }, [renaming])
   const [regenerating, setRegenerating] = useState<Element | null>(null)
   const [submittingRegen, setSubmittingRegen] = useState(false)
   const [sceneRegenerating, setSceneRegenerating] = useState(false)
@@ -297,41 +311,60 @@ export function DashboardView({
           <div>
             <p className="text-[11px] uppercase tracking-[0.2em] text-ink-ghost mb-3">Now playing</p>
             <div className="flex items-center justify-center gap-3">
-              <h1 className="text-3xl font-bold text-wash" style={{ letterSpacing: '-0.02em' }}>
-                {session.title ?? session.prompt}
-              </h1>
-              <button
-                onClick={() => setPromptOpen(true)}
-                title="Show original prompt"
-                aria-label="Show original prompt"
-                className="shrink-0 flex items-center justify-center rounded-full transition-all duration-200"
-                style={{
-                  width: 22, height: 22,
-                  fontSize: 10, fontFamily: 'inherit',
-                  fontWeight: 700, letterSpacing: '0.04em',
-                  color: 'color-mix(in srgb, var(--color-accent-soft) 85%, transparent)',
-                  border: '1px solid color-mix(in srgb, var(--color-accent) 30%, transparent)',
-                  background: 'color-mix(in srgb, var(--color-accent) 6%, transparent)',
-                  cursor: 'pointer',
-                  lineHeight: 1,
-                  paddingTop: 1,
-                  boxShadow: '0 0 0 0 color-mix(in srgb, var(--color-accent) 0%, transparent)',
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = 'color-mix(in srgb, var(--color-accent) 16%, transparent)'
-                  e.currentTarget.style.borderColor = 'color-mix(in srgb, var(--color-accent) 55%, transparent)'
-                  e.currentTarget.style.boxShadow = '0 0 14px color-mix(in srgb, var(--color-accent) 25%, transparent)'
-                  e.currentTarget.style.color = 'var(--color-accent-pale)'
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = 'color-mix(in srgb, var(--color-accent) 6%, transparent)'
-                  e.currentTarget.style.borderColor = 'color-mix(in srgb, var(--color-accent) 30%, transparent)'
-                  e.currentTarget.style.boxShadow = '0 0 0 0 color-mix(in srgb, var(--color-accent) 0%, transparent)'
-                  e.currentTarget.style.color = 'color-mix(in srgb, var(--color-accent-soft) 85%, transparent)'
-                }}
-              >
-                P
-              </button>
+              {renaming ? (
+                <RenameField
+                  initial={session.title ?? session.prompt}
+                  onSave={onRename}
+                  onClose={() => setRenaming(false)}
+                />
+              ) : (
+                <>
+                  <h1 className="text-3xl font-bold text-wash min-w-0 break-words" style={{ letterSpacing: '-0.02em' }}>
+                    {session.title ?? session.prompt}
+                  </h1>
+                  <button
+                    ref={renameRef}
+                    onClick={() => setRenaming(true)}
+                    title="Rename"
+                    aria-label="Rename"
+                    className="shrink-0 w-7 h-7 rounded-lg flex items-center justify-center text-ink-faint hover:text-ink hover:bg-wash/[0.04] transition"
+                  >
+                    <PencilIcon />
+                  </button>
+                  <button
+                    onClick={() => setPromptOpen(true)}
+                    title="Show original prompt"
+                    aria-label="Show original prompt"
+                    className="shrink-0 flex items-center justify-center rounded-full transition-all duration-200"
+                    style={{
+                      width: 22, height: 22,
+                      fontSize: 10, fontFamily: 'inherit',
+                      fontWeight: 700, letterSpacing: '0.04em',
+                      color: 'color-mix(in srgb, var(--color-accent-soft) 85%, transparent)',
+                      border: '1px solid color-mix(in srgb, var(--color-accent) 30%, transparent)',
+                      background: 'color-mix(in srgb, var(--color-accent) 6%, transparent)',
+                      cursor: 'pointer',
+                      lineHeight: 1,
+                      paddingTop: 1,
+                      boxShadow: '0 0 0 0 color-mix(in srgb, var(--color-accent) 0%, transparent)',
+                    }}
+                    onMouseEnter={(e) => {
+                      e.currentTarget.style.background = 'color-mix(in srgb, var(--color-accent) 16%, transparent)'
+                      e.currentTarget.style.borderColor = 'color-mix(in srgb, var(--color-accent) 55%, transparent)'
+                      e.currentTarget.style.boxShadow = '0 0 14px color-mix(in srgb, var(--color-accent) 25%, transparent)'
+                      e.currentTarget.style.color = 'var(--color-accent-pale)'
+                    }}
+                    onMouseLeave={(e) => {
+                      e.currentTarget.style.background = 'color-mix(in srgb, var(--color-accent) 6%, transparent)'
+                      e.currentTarget.style.borderColor = 'color-mix(in srgb, var(--color-accent) 30%, transparent)'
+                      e.currentTarget.style.boxShadow = '0 0 0 0 color-mix(in srgb, var(--color-accent) 0%, transparent)'
+                      e.currentTarget.style.color = 'color-mix(in srgb, var(--color-accent-soft) 85%, transparent)'
+                    }}
+                  >
+                    P
+                  </button>
+                </>
+              )}
             </div>
           </div>
 
@@ -380,6 +413,8 @@ export function DashboardView({
             >
               {animating ? 'animating' : 'animate'}
             </button>
+
+            <ResetSceneButton elements={elements} onReset={onResetScene} />
           </div>
         </div>
 
@@ -401,6 +436,7 @@ export function DashboardView({
                 styleName={session.style?.name ?? null}
                 onRegenerate={setRegenerating}
                 onDelete={onDeleteElement}
+                onReset={onResetElement}
                 muted={isSilent(el)}
                 animatedVolume={anim?.vol}
                 animatedPan={anim?.pan}
