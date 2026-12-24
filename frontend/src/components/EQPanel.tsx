@@ -193,7 +193,7 @@ function BandSlider({ label, freq, value, onChange }: BandSliderProps) {
 }
 
 export function EQPanel({ label, initialBands, open, anchorRef, onEQChange, onClose }: Props) {
-  const [eq, setEq] = useState<EQState>(() => buildInitialState(initialBands))
+  const eq = useMemo(() => buildInitialState(initialBands), [initialBands])
   const mixerBands = useMemo(() => correctiveBands(initialBands), [initialBands])
   const [mounted, setMounted] = useState(false)
   const [visible, setVisible] = useState(false)
@@ -249,15 +249,11 @@ export function EQPanel({ label, initialBands, open, anchorRef, onEQChange, onCl
   }, [open, onClose, anchorRef])
 
   function handleChange(band: keyof EQState, value: number) {
-    const next = { ...eq, [band]: value }
-    setEq(next)
-    onEQChange(label, next)
+    onEQChange(label, { ...eq, [band]: value })
   }
 
   function handleReset() {
-    const flat: EQState = { low: 0, mid: 0, high: 0 }
-    setEq(flat)
-    onEQChange(label, flat)
+    onEQChange(label, { low: 0, mid: 0, high: 0 })
   }
 
   if (!mounted) return null

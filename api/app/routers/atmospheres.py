@@ -36,6 +36,7 @@ from api.app.services.decomposer import (
     normalize_elements,
     revise_decomposition,
 )
+from api.app.services.mix import can_reset, reset_mix
 from api.app.services.runconfig import resolve_config
 
 router = APIRouter(prefix="/api/atmospheres", tags=["atmospheres"])
@@ -451,6 +452,31 @@ def dismiss_quality(
     for element in atmosphere.elements:
         if element.quality_json:
             element.quality_dismissed = True
+            session.add(element)
+
+    atmosphere.updated_at = utcnow()
+    session.add(atmosphere)
+    session.commit()
+    session.refresh(atmosphere)
+
+    return Envelope(data=serialize_atmosphere(atmosphere, include_elements=True))
+
+
+@router.post("/{atmosphere_id}/reset")
+def reset(
+    atmosphere_id: int, user: CurrentUser, session: SessionDep
+) -> Envelope[AtmosphereOut]:
+    atmosphere = owned_atmosphere(session, user, atmosphere_id)
+
+    if any(element.status == "regenerating" for element in atmosphere.elements):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A layer is still being regenerated.",
+        )
+
+    for element in atmosphere.elements:
+        if can_reset(element):
+            reset_mix(element)
             session.add(element)
 
     atmosphere.updated_at = utcnow()

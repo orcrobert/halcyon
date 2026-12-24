@@ -33,7 +33,14 @@ Definitive reference for how the system fits together. Skim
   `false` from `process()`, so a released track that stays connected keeps
   rendering for the life of the page.
 - **Persistence of edits**: `hooks/useDebouncedPatcher.ts` batches mix edits and
-  `PATCH`es them to the API (250 ms debounce, flush on unload).
+  `PATCH`es them to the API (250 ms debounce, flush on unload). The queue is
+  `hooks/patchQueue.ts`.
+- **Reset**: restores volume, pan, depth, EQ and unmutes (`services/mix.py`);
+  tuning and event intervals stay. The browser first sends the layers' pending
+  edits and waits for them, holds new ones until the reset answers, and drops
+  held mix edits on success. A regenerating layer, or a failed one without
+  audio, is not reset; the scene-wide reset is refused while any layer
+  regenerates. The engine crossfades the corrective filters when they differ.
 - **Mute**: stored apart from the level as `Element.muted` (null means not
   muted). Muting saves only `muted`; the engine plays gain 0. Unmuting a layer
   whose `volume` is 0 restores `original.volume`. Reset clears it, regeneration
@@ -302,6 +309,7 @@ Every route needs a bearer token unless noted. Interactive docs are disabled.
 | `PUT /api/atmospheres/{id}/decomposition` | confirm reviewed layers and queue generation (202) |
 | `POST /api/atmospheres/{id}/decomposition/revise` | ask the LLM to revise the layers under review |
 | `POST /api/atmospheres/{id}/quality/dismiss` | keep flagged clips |
+| `POST /api/atmospheres/{id}/reset` | restore the mixer's values on every layer |
 | `PATCH /api/elements/{id}`, `POST /api/elements/{id}/reset` | live mix edits, restore the mixer's values |
 | `POST /api/elements/{id}/regenerate`, `DELETE /api/elements/{id}` | re-render one layer (202), delete it |
 | `GET /api/elements/{id}/audio` | the layer's WAV; `?take={n}` for its spare takes |

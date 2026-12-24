@@ -9,6 +9,7 @@ import { BinauralModal } from './BinauralModal'
 import { PromptModal } from './PromptModal'
 import { RegenerateModal } from './RegenerateModal'
 import { QualityModal } from './QualityModal'
+import { ResetSceneButton } from './ResetSceneButton'
 import { anyBusy, flaggedLayers } from '../quality'
 import { useIsMobile } from '../hooks/useIsMobile'
 import { PencilIcon } from './Icons'
@@ -122,6 +123,8 @@ interface Props {
   onTuningChange: (freqHz: number) => void
   onExport: (seconds: number) => Promise<void>
   onReset: () => void
+  onResetElement: (element: Element) => Promise<void>
+  onResetScene: () => Promise<void>
   onRegenerateElement: (element: Element, feedback: string) => Promise<void>
   onDeleteElement: (element: Element) => Promise<void>
   onRegenerateScene: () => Promise<void>
@@ -144,7 +147,7 @@ interface Props {
 export function DashboardView({
   session, playing, getAnalyser, onPlayPause,
   onVolumeChange, onMuteChange, onEQChange, onPanChange, onDepthChange, onIntervalChange, onTuningChange,
-  onExport, onReset, onRename, onRegenerateElement, onDeleteElement, onRegenerateScene, onQualityChoice,
+  onExport, onReset, onRename, onResetElement, onResetScene, onRegenerateElement, onDeleteElement, onRegenerateScene, onQualityChoice,
   actionError, onDismissActionError,
   onStartAnimate, onStopAnimate,
   onBinauralToggle, onBinauralPreset, onBinauralLeftHz, onBinauralRightHz,
@@ -410,6 +413,8 @@ export function DashboardView({
             >
               {animating ? 'animating' : 'animate'}
             </button>
+
+            <ResetSceneButton elements={elements} onReset={onResetScene} />
           </div>
         </div>
 
@@ -431,6 +436,7 @@ export function DashboardView({
                 styleName={session.style?.name ?? null}
                 onRegenerate={setRegenerating}
                 onDelete={onDeleteElement}
+                onReset={onResetElement}
                 muted={isSilent(el)}
                 animatedVolume={anim?.vol}
                 animatedPan={anim?.pan}
