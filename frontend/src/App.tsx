@@ -12,6 +12,7 @@ import { DeployToast } from './components/DeployToast'
 import { UpdateToast } from './components/UpdateToast'
 import { useAudioEngine, buildEQState, isCanonicalBand, sliderBands, type EQState } from './hooks/useAudioEngine'
 import { useDebouncedPatcher } from './hooks/useDebouncedPatcher'
+import { withEdits } from './hooks/patchQueue'
 import { mixOf, muteChange, sceneTuning, volumeChange } from './hooks/mixState'
 import type { StyleClip } from './hooks/styleClip'
 import {
@@ -31,7 +32,7 @@ import {
 } from './api/atmospheres'
 import { keepNewerDetails } from './hooks/historyList'
 import { extractErrors } from './api/errors'
-import { deleteElement, regenerateElement, resetElement } from './api/elements'
+import { addElement, deleteElement, duplicateElement, regenerateElement, resetElement } from './api/elements'
 import type { Atmosphere, DecompositionElement, EQBand, Element, ElementMixUpdate } from './types'
 import { getSettings } from './api/settings'
 import { DEFAULT_THEME, applyTheme, storeTheme } from './themes'
@@ -125,16 +126,17 @@ function AuthedApp() {
   const pollAbortRef = useRef<AbortController | null>(null)
   const regenAbortRef = useRef<AbortController | null>(null)
   const playingRef = useRef(false)
+  const watchedRef = useRef(new Set<number>())
 
   const {
-    load, start, pause, setVolume, setMuted, setEQ, setPan, setDepth,
+    load, join, start, pause, setVolume, setMuted, setEQ, setPan, setDepth,
     setTuning, setEventInterval, applyMix, stop, forget, exportMix, getAnalyser,
     startAnimate, stopAnimate,
     startBinaural, stopBinaural, setBinauralFreqs,
   } = useAudioEngine()
 
 
-  const { enqueue, flushAll, replaceMix, flushAllSync } = useDebouncedPatcher()
+  const { enqueue, flushAll, replaceMix, markEdits, editsSince, recordMix, flushAllSync } = useDebouncedPatcher()
 
   const labelToId = useMemo(() => {
     const map = new Map<string, number>()
@@ -169,21 +171,59 @@ function AuthedApp() {
     playingRef.current = playing
   }, [playing])
 
-  const loadAtmosphereIntoEngine = useCallback(async (a: Atmosphere) => {
+  const applyElementMix = useCallback((el: Element) => {
+    setVolume(el.label, el.volume)
+    setMuted(el.label, el.muted)
+    setPan(el.label, el.pan)
+    setDepth(el.label, el.depth)
+    setEQ(el.label, buildEQState(el.eq_json ?? undefined))
+    if (el.playback === 'oneshot' && el.interval_min_s !== null && el.interval_max_s !== null) {
+      setEventInterval(el.label, el.interval_min_s, el.interval_max_s)
+    }
+  }, [setVolume, setMuted, setPan, setDepth, setEQ, setEventInterval])
+
+  const loadAtmosphereIntoEngine = useCallback(async (a: Atmosphere, resume = true) => {
     if (!a.elements) return
     setTuning(sceneTuning(a.elements))
-    await load(a.elements)
-    for (const el of a.elements) {
-      setVolume(el.label, el.volume)
-      setMuted(el.label, el.muted)
-      setPan(el.label, el.pan)
-      setDepth(el.label, el.depth)
-      setEQ(el.label, buildEQState(el.eq_json ?? undefined))
-      if (el.playback === 'oneshot' && el.interval_min_s !== null && el.interval_max_s !== null) {
-        setEventInterval(el.label, el.interval_min_s, el.interval_max_s)
+    await load(a.elements, resume)
+    a.elements.forEach(applyElementMix)
+  }, [load, setTuning, applyElementMix])
+
+  const watchRegeneration = useCallback(async (atmosphereId: number) => {
+    regenAbortRef.current?.abort()
+    const controller = new AbortController()
+    regenAbortRef.current = controller
+
+    try {
+      for (;;) {
+        await new Promise((r) => setTimeout(r, 1500))
+        if (controller.signal.aborted) return
+
+        const since = markEdits()
+        const fetched = await getAtmosphereSteadily(atmosphereId, { signal: controller.signal })
+        if (controller.signal.aborted) return
+        const latest = withEdits(fetched, editsSince(since))
+        setAtmosphere((prev) => reconcileAtmosphere(prev, latest))
+
+        const busy = (latest.elements ?? []).filter((e) => e.status === 'regenerating')
+        busy.forEach((e) => watchedRef.current.add(e.id))
+        if (busy.length > 0) continue
+
+        const watched = (latest.elements ?? []).filter((e) => watchedRef.current.has(e.id))
+        watchedRef.current.clear()
+        const failed = watched.find((e) => e.status === 'failed')
+        if (failed) setActionError(failed.error ?? 'Generating that layer failed.')
+        if (watched.length > 0 && watched.every((e) => e.status === 'failed' && !e.audio_url)) return
+
+        await loadAtmosphereIntoEngine(latest, playingRef.current)
+        if (!playingRef.current) await pause()
+        return
       }
+    } catch (err) {
+      if (controller.signal.aborted) return
+      setActionError(err instanceof Error ? err.message : 'Regeneration failed.')
     }
-  }, [load, setTuning, setVolume, setMuted, setPan, setDepth, setEQ, setEventInterval])
+  }, [loadAtmosphereIntoEngine, pause, markEdits, editsSince])
 
   const activatePollFor = useCallback(async (id: number) => {
     pollAbortRef.current?.abort()
@@ -199,6 +239,8 @@ function AuthedApp() {
         await loadAtmosphereIntoEngine(initial)
         setPlaying(true)
         setView('dashboard')
+        watchedRef.current.clear()
+        if (initial.elements.some((e) => e.status === 'regenerating')) watchRegeneration(initial.id)
         return
       }
 
@@ -238,7 +280,7 @@ function AuthedApp() {
       setError(err instanceof Error ? err.message : 'Polling failed.')
       setView('prompt')
     }
-  }, [loadAtmosphereIntoEngine])
+  }, [loadAtmosphereIntoEngine, watchRegeneration])
 
   useEffect(() => {
     const stored = localStorage.getItem(PENDING_KEY)
@@ -283,42 +325,13 @@ function AuthedApp() {
     }
   }, [activatePollFor])
 
-  const watchRegeneration = useCallback(async (atmosphereId: number) => {
-    regenAbortRef.current?.abort()
-    const controller = new AbortController()
-    regenAbortRef.current = controller
-
-    try {
-      for (;;) {
-        await new Promise((r) => setTimeout(r, 1500))
-        if (controller.signal.aborted) return
-
-        const latest = await getAtmosphereSteadily(atmosphereId, { signal: controller.signal })
-        if (controller.signal.aborted) return
-        setAtmosphere((prev) => reconcileAtmosphere(prev, latest))
-
-        const busy = (latest.elements ?? []).some((e) => e.status === 'regenerating')
-        if (busy) continue
-
-        const failed = (latest.elements ?? []).find((e) => e.status === 'failed')
-        if (failed) setActionError(failed.error ?? 'Regenerating that layer failed.')
-
-        await loadAtmosphereIntoEngine(latest)
-        if (!playingRef.current) await pause()
-        return
-      }
-    } catch (err) {
-      if (controller.signal.aborted) return
-      setActionError(err instanceof Error ? err.message : 'Regeneration failed.')
-    }
-  }, [loadAtmosphereIntoEngine, pause])
-
   const handleRegenerateElement = useCallback(async (element: Element, feedback: string) => {
     if (!atmosphere) return
     setActionError(null)
     try {
       const updated = await regenerateElement(element.id, feedback)
       forget([element.label])
+      watchedRef.current.add(updated.id)
       setAtmosphere((prev) =>
         prev
           ? {
@@ -335,18 +348,58 @@ function AuthedApp() {
     }
   }, [atmosphere, forget, watchRegeneration])
 
+  const appendElement = useCallback((created: Element) => {
+    setAtmosphere((prev) =>
+      prev && !prev.elements?.some((e) => e.id === created.id)
+        ? { ...prev, elements: [...(prev.elements ?? []), created] }
+        : prev,
+    )
+  }, [])
+
+  const handleAddElement = useCallback(async (description: string) => {
+    if (!atmosphere) return
+    setActionError(null)
+    try {
+      const created = await addElement(atmosphere.id, description)
+      watchedRef.current.add(created.id)
+      appendElement(created)
+      watchRegeneration(atmosphere.id)
+    } catch (err) {
+      throw new Error(extractErrors(err).message, { cause: err })
+    }
+  }, [atmosphere, appendElement, watchRegeneration])
+
+  const handleDuplicateElement = useCallback(async (element: Element) => {
+    setActionError(null)
+    try {
+      await flushAll()
+      const created = await duplicateElement(element.id)
+      forget([created.label])
+      applyElementMix(created)
+      try {
+        await join(created)
+      } finally {
+        appendElement(created)
+      }
+    } catch (err) {
+      setActionError(extractErrors(err).message)
+    }
+  }, [flushAll, forget, applyElementMix, appendElement, join])
+
   const handleQualityChoice = useCallback(async (rerender: Element[]) => {
     if (!atmosphere) return
     setActionError(null)
     try {
+      const since = markEdits()
       const updated = await dismissQuality(atmosphere.id)
-      setAtmosphere((prev) => reconcileAtmosphere(prev, updated))
+      const latest = withEdits(updated, editsSince(since))
+      setAtmosphere((prev) => reconcileAtmosphere(prev, latest))
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not save your choice.')
       return
     }
     for (const element of rerender) await handleRegenerateElement(element, '')
-  }, [atmosphere, handleRegenerateElement])
+  }, [atmosphere, handleRegenerateElement, markEdits, editsSince])
 
   const handleDeleteElement = useCallback(async (element: Element) => {
     setActionError(null)
@@ -574,8 +627,9 @@ function AuthedApp() {
     for (const element of elements) {
       applyMix(element)
       patchElement(element.id, mixOf(element))
+      recordMix(element.id, mixOf(element))
     }
-  }, [applyMix, patchElement])
+  }, [applyMix, patchElement, recordMix])
 
   const resetMix = useCallback(async (
     atmosphereId: number,
@@ -719,6 +773,8 @@ function AuthedApp() {
           onResetScene={handleResetScene}
           onRegenerateElement={handleRegenerateElement}
           onDeleteElement={handleDeleteElement}
+          onAddElement={handleAddElement}
+          onDuplicateElement={handleDuplicateElement}
           onRegenerateScene={handleRegenerateScene}
           onRename={handleRenameScene}
           onQualityChoice={handleQualityChoice}

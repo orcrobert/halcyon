@@ -108,3 +108,53 @@ describe('createPatchQueue replaceMix', () => {
     expect(log).toEqual(['send 2 {"pan":1}'])
   })
 })
+
+describe('createPatchQueue edits', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('flushes an edit queued behind one in flight', async () => {
+    const { log, gates, send } = recorder()
+    const queue = createPatchQueue(send)
+    queue.enqueue(1, { volume: 1 })
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    queue.enqueue(1, { volume: 2 })
+
+    let flushed = false
+    const done = queue.flushAll().then(() => { flushed = true })
+    await tick()
+    gates[0].resolve()
+    await tick()
+    expect(flushed).toBe(false)
+    gates[1].resolve()
+    await done
+    expect(log).toEqual(['send 1 {"volume":1}', 'done 1', 'send 1 {"volume":2}', 'done 1'])
+  })
+
+  it('reports edits a request started before cannot include', async () => {
+    const { gates, send } = recorder()
+    const queue = createPatchQueue(send)
+    queue.enqueue(1, { pan: 0.5 })
+    const before = queue.mark()
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS)
+    gates[0].resolve()
+    await tick()
+
+    expect(queue.editsSince(before).get(1)).toEqual({ pan: 0.5 })
+    expect(queue.editsSince(queue.mark()).size).toBe(0)
+  })
+
+  it('replaces older edits with a reset mix', async () => {
+    const { gates, send } = recorder()
+    const queue = createPatchQueue(send)
+    const before = queue.mark()
+    queue.enqueue(1, { pan: 0.5 })
+    const done = queue.replaceMix([1], async () => {})
+    await tick()
+    gates[0].resolve()
+    await done
+    queue.record(1, { pan: 0 })
+
+    expect(queue.editsSince(before).get(1)).toEqual({ pan: 0 })
+  })
+})

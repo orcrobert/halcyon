@@ -308,6 +308,7 @@ class ElementOut(BaseModel):
     depth: float
     tuning_hz: float
     muted: bool
+    loop_phase: float = 0.0
     eq_json: list[dict[str, Any]] | None
     original: ElementOriginal
     audio_url: str | None
@@ -341,6 +342,12 @@ class ElementMixUpdate(BaseModel):
 
 class ElementRegenerate(BaseModel):
     feedback: str | None = Field(default=None, max_length=2000)
+
+
+class ElementAdd(BaseModel):
+    description: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+    ]
 
 
 class StyleReferenceIn(BaseModel):

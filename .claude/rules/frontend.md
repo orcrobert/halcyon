@@ -78,6 +78,9 @@ Pure scheduling and maths helpers (`hooks/eventScheduler.ts`,
   `ctx.suspend()` pauses it with no extra state. Events bypass the SoundTouch
   worklet: global tuning is for tonal layers. Export plans triggers from a
   seeded PRNG so the same length renders the same file.
+- **A layer may have no audio** (`audio_url` null while it is added or after
+  that failed). The engine skips it and its strip controls are inert.
+  Duplicates carry `loop_phase`; see `hooks/loopPhase.ts`.
 - **Released audio tracks must be disconnected.** The SoundTouch worklet never
   lets its processor go idle, so a track left connected after release keeps
   rendering, and each rebuild adds another one. `releaseTrack` disconnects the

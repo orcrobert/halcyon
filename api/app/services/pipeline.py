@@ -13,8 +13,15 @@ from api.app.config import DEFAULT_DURATION_S
 from api.app.db import session_scope
 from api.app.models.tables import Atmosphere, Element, utcnow
 from api.app.services import storage
-from api.app.services.decomposer import DEFAULT_ROLE, decompose, refine_element
+from api.app.services.decomposer import compose_element, decompose, refine_element
 from api.app.services.generator import WAKE_TICK_S, generate, wait_until_ready
+from api.app.services.layers import (
+    lock_scene,
+    pending_description,
+    remember_spec,
+    stored_spec,
+    unique_label,
+)
 from api.app.services.quality import check_results
 from api.app.services.runconfig import resolve_config
 from api.app.services.runs import ANY_RUN, RUNNING, transition
@@ -278,26 +285,6 @@ def _mark_element(
     session.commit()
 
 
-def _unique_label(atmosphere: Atmosphere, label: str, element_id: int) -> str:
-    taken = {row.label for row in atmosphere.elements if row.id != element_id}
-    if label not in taken:
-        return label
-    suffix = 2
-    while f"{label} {suffix}" in taken:
-        suffix += 1
-    return f"{label} {suffix}"
-
-
-def _stored_spec(atmosphere: Atmosphere, label: str) -> dict:
-    for element in (atmosphere.decomposed_json or {}).get("elements", []):
-        if isinstance(element, dict) and element.get("label") == label:
-            return {
-                "role": element.get("role") or DEFAULT_ROLE,
-                "frequency": element.get("frequency"),
-            }
-    return {"role": DEFAULT_ROLE, "frequency": None}
-
-
 def _stored_payload(element: Element) -> dict | None:
     try:
         path = storage.resolve_audio(element.audio_path)
@@ -309,7 +296,7 @@ def _stored_payload(element: Element) -> dict | None:
         "label": element.label,
         "type": element.type,
         "prompt": element.prompt,
-        "role": _stored_spec(element.atmosphere, element.label)["role"],
+        "role": stored_spec(element.atmosphere, element.label)["role"],
         "playback": element.playback or "loop",
         "file": str(path),
         "looped": True,
@@ -342,6 +329,45 @@ def _discard_atmosphere_files(atmosphere_id: int) -> None:
     storage.delete_style(atmosphere_id)
 
 
+def _compose_layer(
+    session: Session, element: Element, description: str, config
+) -> dict:
+    atmosphere = element.atmosphere
+    composed = compose_element(
+        description,
+        atmosphere.prompt,
+        [row.label for row in atmosphere.elements if row.id != element.id],
+        config,
+        atmosphere.use_events is not False,
+    )
+    spec = {
+        key: composed.get(key)
+        for key in (
+            "label",
+            "type",
+            "role",
+            "frequency",
+            "prompt",
+            "playback",
+            "interval_min_s",
+            "interval_max_s",
+        )
+    }
+    lock_scene(session, atmosphere)
+    spec["label"] = unique_label(atmosphere, str(spec["label"]), element.id)
+    element.label = spec["label"]
+    element.type = spec["type"]
+    element.prompt = spec["prompt"]
+    element.playback = spec["playback"]
+    element.interval_min_s = spec["interval_min_s"]
+    element.interval_max_s = spec["interval_max_s"]
+    element.source_json = None
+    remember_spec(atmosphere, spec)
+    session.add(element)
+    session.commit()
+    return spec
+
+
 def regenerate_element(element_id: int, feedback: str | None = None) -> None:
     with session_scope() as session:
         element = session.get(Element, element_id)
@@ -367,13 +393,17 @@ def regenerate_element(element_id: int, feedback: str | None = None) -> None:
                 "label": element.label,
                 "type": element.type,
                 "prompt": element.prompt,
-                **_stored_spec(atmosphere, element.label),
+                **stored_spec(atmosphere, element.label),
                 "playback": element.playback or "loop",
                 "clip_s": element.clip_s,
                 "interval_min_s": element.interval_min_s,
                 "interval_max_s": element.interval_max_s,
             }
-            if feedback:
+            description = pending_description(element)
+            if description:
+                request = f"{description}. {feedback}" if feedback else description
+                spec = _compose_layer(session, element, request, config)
+            elif feedback:
                 spec = refine_element(
                     spec,
                     feedback,
@@ -422,25 +452,25 @@ def regenerate_element(element_id: int, feedback: str | None = None) -> None:
                 owners = {id(payload): row for row, payload in jobs}
                 valid, wavs, srs = analyze([payload for _, payload in jobs])
 
-                session.expire(atmosphere, ["elements"])
+                session.expire_all()
                 mixed = [
                     (owners[id(payload)], payload, wav, sr)
                     for payload, wav, sr in zip(valid, wavs, srs)
                     if owners[id(payload)] in atmosphere.elements
                 ]
-                if not any(row.id == element.id for row, _, _, _ in mixed):
+                if not any(row.id == element_id for row, _, _, _ in mixed):
                     raise ValueError("No usable audio came back from the generator")
 
                 timings["mix_s"] = round(time.perf_counter() - mark, 3)
 
                 for row, payload, wav, sr in mixed:
-                    regenerated = row.id == element.id
+                    regenerated = row.id == element_id
                     if regenerated:
                         audio = _stored_audio(payload, wav, sr)
                         previous_path = row.audio_path
                         previous_takes = row.takes_json
 
-                        row.label = _unique_label(
+                        row.label = unique_label(
                             atmosphere, payload["label"], row.id
                         )
                         row.type = payload.get("type", row.type)
@@ -463,6 +493,7 @@ def regenerate_element(element_id: int, feedback: str | None = None) -> None:
                         row.version = (row.version or 1) + 1
                         row.status = "ready"
                         row.error = None
+                        remember_spec(atmosphere, {**spec, "label": row.label})
 
                         if previous_path != row.audio_path:
                             storage.delete_element_audio(previous_path)

@@ -20,6 +20,8 @@ soft by design: something to work, read or sleep to.
   distance. Change them while it plays; your mix is saved as you go.
 - **Fix what you don't like.** Delete a layer, or re-render one with a note like
   *"less hiss, more distant"*. Or roll a whole new take of the scene.
+- **Add what is missing.** Describe one more layer for a finished scene, or
+  duplicate one you already have.
 - **Check the layers first.** Optionally review and edit the layers the model
   proposes before anything is generated.
 - **Steer the music.** Upload a few seconds of a song you like and the music

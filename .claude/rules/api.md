@@ -149,8 +149,17 @@ Applies to `api/` and `scripts/`. The cross-cutting rules in `AGENTS.md` still h
   `quality_dismissed`). A regeneration re-checks its layer and clears the
   dismissal. To calibrate the `QUALITY_*` thresholds, run
   `python -m scripts.check_clips <folder>` over real clips.
-- **Layers can be deleted and regenerated after the fact.** `DELETE
-  /api/elements/{id}` is permanent (row plus WAV) and refuses the last layer.
+- **Layers can be added, duplicated, deleted and regenerated after the fact.**
+  `services/layers.py` owns the rules: at most `MAX_REVIEW_LAYERS` per scene,
+  labels unique whatever the case, `position` of a later layer equal to its id
+  so file names are never reused, and `lock_scene` (a write before the read) to
+  serialise racing requests. Adding inserts a `regenerating` row with no audio
+  and queues the ordinary element job, which first composes the spec with
+  `api/prompts/adder.txt`; its role is stored in `decomposed_json`. Duplicating
+  copies the files in the request. An empty `audio_path` must stay safe
+  everywhere: such a layer is left out of the mix and of new takes. `DELETE
+  /api/elements/{id}` is permanent (row plus WAV) and refuses the last layer
+  with audio.
   `POST /api/elements/{id}/regenerate` queues a background job on the same
   worker thread: with feedback the layer goes through `refine_element` (the
   shipped `api/prompts/refiner.txt`) first, without it the stored prompt is

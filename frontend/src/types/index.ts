@@ -83,6 +83,7 @@ export interface Element {
   depth: number
   tuning_hz: number
   muted: boolean
+  loop_phase: number
   eq_json: EQBand[] | null
   original: {
     volume: number

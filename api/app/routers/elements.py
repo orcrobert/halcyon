@@ -14,6 +14,7 @@ from api.app.models.schemas import (
 )
 from api.app.models.tables import Element, User, utcnow
 from api.app.services import storage
+from api.app.services.layers import LayerError, duplicate_layer
 from api.app.services.mix import can_reset, reset_mix
 
 router = APIRouter(prefix="/api/elements", tags=["elements"])
@@ -49,6 +50,7 @@ def serialize_element(element: Element) -> ElementOut:
         depth=element.depth,
         tuning_hz=element.tuning_hz,
         muted=bool(element.muted),
+        loop_phase=element.loop_phase or 0.0,
         eq_json=element.eq_json,
         original=ElementOriginal(
             volume=element.original_volume,
@@ -159,12 +161,27 @@ def regenerate(
     return Envelope(data=serialize_element(element))
 
 
+@router.post("/{element_id}/duplicate", status_code=status.HTTP_201_CREATED)
+def duplicate(
+    element_id: int, user: CurrentUser, session: SessionDep
+) -> Envelope[ElementOut]:
+    element = owned_element(session, user, element_id)
+    try:
+        copy = duplicate_layer(session, element)
+    except LayerError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+    return Envelope(data=serialize_element(copy))
+
+
 @router.delete("/{element_id}", status_code=status.HTTP_204_NO_CONTENT)
 def destroy(element_id: int, user: CurrentUser, session: SessionDep) -> Response:
     element = owned_element(session, user, element_id)
     atmosphere = element.atmosphere
 
-    if len(atmosphere.elements) <= 1:
+    if not any(
+        row.id != element.id and row.audio_path for row in atmosphere.elements
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An atmosphere needs at least one layer.",

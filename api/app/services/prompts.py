@@ -19,5 +19,9 @@ def refiner_prompt() -> str:
     return load_prompt("refiner")
 
 
+def adder_prompt() -> str:
+    return load_prompt("adder")
+
+
 def reviser_prompt() -> str:
     return load_prompt("reviser")

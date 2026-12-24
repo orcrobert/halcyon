@@ -208,6 +208,7 @@ class Element(SQLModel, table=True):
     depth: float = 0.0
     tuning_hz: float = 440.0
     muted: bool | None = None
+    loop_phase: float | None = None
     eq_json: list[dict[str, Any]] | None = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )

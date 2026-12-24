@@ -32,6 +32,8 @@ def resolve_audio(relative_path: str) -> Path:
 
 
 def delete_element_audio(relative_path: str) -> None:
+    if not relative_path:
+        return
     try:
         path = resolve_audio(relative_path)
     except ValueError:

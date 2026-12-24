@@ -23,5 +23,13 @@ export function useDebouncedPatcher() {
 
   useEffect(() => queue.cancelTimers, [queue])
 
-  return { enqueue: queue.enqueue, flushAll: queue.flushAll, replaceMix: queue.replaceMix, flushAllSync }
+  return {
+    enqueue: queue.enqueue,
+    flushAll: queue.flushAll,
+    replaceMix: queue.replaceMix,
+    markEdits: queue.mark,
+    editsSince: queue.editsSince,
+    recordMix: queue.record,
+    flushAllSync,
+  }
 }

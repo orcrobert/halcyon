@@ -34,13 +34,22 @@ Definitive reference for how the system fits together. Skim
   rendering for the life of the page.
 - **Persistence of edits**: `hooks/useDebouncedPatcher.ts` batches mix edits and
   `PATCH`es them to the API (250 ms debounce, flush on unload). The queue is
-  `hooks/patchQueue.ts`.
+  `hooks/patchQueue.ts`. Duplicate sends the whole queue first, and a poll
+  during a layer job keeps edits its response cannot contain yet.
 - **Reset**: restores volume, pan, depth, EQ and unmutes (`services/mix.py`);
   tuning and event intervals stay. The browser first sends the layers' pending
   edits and waits for them, holds new ones until the reset answers, and drops
   held mix edits on success. A regenerating layer, or a failed one without
   audio, is not reset; the scene-wide reset is refused while any layer
   regenerates. The engine crossfades the corrective filters when they differ.
+  `PATCH`es them to the API (250 ms debounce, flush on unload).
+- **Copies**: `Element.loop_phase` offsets a duplicated loop, in live playback
+  and export alike, so identical clips do not run in phase. Live offsets count
+  from the moment the tracks were started, so a copy that joins later lands
+  where a reload would put it. A take lane skips into its first take instead
+  (`hooks/loopPhase.ts`). Layers without audio are not loaded at all. A
+  duplicate joins the running graph; an added layer arrives through the same
+  full reload as a regeneration.
 - **Mute**: stored apart from the level as `Element.muted` (null means not
   muted). Muting saves only `muted`; the engine plays gain 0. Unmuting a layer
   whose `volume` is 0 restores `original.volume`. Reset clears it, regeneration
@@ -80,6 +89,10 @@ Definitive reference for how the system fits together. Skim
   `Element.status`/`error`/`version` track a single layer being regenerated.
   `Element.playback`/`clip_s`/`interval_min_s`/`interval_max_s` describe how a
   layer repeats, and `source`/`source_json` where its audio came from.
+  `loop_phase` is the fraction of the loop a duplicated layer starts at (null
+  means 0). A layer being added has an empty `audio_path` until its first
+  successful generation, and keeps the user's description in
+  `source_json.description` until the LLM has turned it into a spec.
   `quality_json` holds the issues the quality check found in the clip and
   `quality_dismissed` whether the user chose to keep it. `takes_json` lists a
   looping texture layer's spare takes (`path`, `duration_s`), which the browser
@@ -328,6 +341,8 @@ Every route needs a bearer token unless noted. Interactive docs are disabled.
 | `POST /api/atmospheres/{id}/decomposition/revise` | ask the LLM to revise the layers under review |
 | `POST /api/atmospheres/{id}/quality/dismiss` | keep flagged clips |
 | `POST /api/atmospheres/{id}/reset` | restore the mixer's values on every layer |
+| `POST /api/atmospheres/{id}/elements` | add a layer from a `description` to a ready scene (202) |
+| `POST /api/elements/{id}/duplicate` | copy a layer, audio and mix included (201) |
 | `PATCH /api/elements/{id}`, `POST /api/elements/{id}/reset` | live mix edits, restore the mixer's values |
 | `POST /api/elements/{id}/regenerate`, `DELETE /api/elements/{id}` | re-render one layer (202), delete it |
 | `GET /api/elements/{id}/audio` | the layer's WAV; `?take={n}` for its spare takes |

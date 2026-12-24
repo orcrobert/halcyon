@@ -22,6 +22,8 @@ from api.app.models.schemas import (
     DecompositionLayerOut,
     DecompositionRevise,
     DecompositionUpdate,
+    ElementAdd,
+    ElementOut,
     Envelope,
     Page,
     PageMeta,
@@ -36,6 +38,7 @@ from api.app.services.decomposer import (
     normalize_elements,
     revise_decomposition,
 )
+from api.app.services.layers import LayerError, add_layer
 from api.app.services.mix import can_reset, reset_mix
 from api.app.services.runconfig import resolve_config
 from api.app.services.runs import (
@@ -71,6 +74,8 @@ def _element_specs(atmosphere: Atmosphere) -> list[dict]:
 
     specs = []
     for element in atmosphere.elements:
+        if not element.audio_path:
+            continue
         carried = {
             "role": roles.get(element.label),
             "playback": element.playback,
@@ -539,6 +544,25 @@ def update(
     session.refresh(atmosphere)
 
     return Envelope(data=serialize_atmosphere(atmosphere))
+
+
+@router.post("/{atmosphere_id}/elements", status_code=status.HTTP_202_ACCEPTED)
+def add_element(
+    atmosphere_id: int,
+    payload: ElementAdd,
+    user: CurrentUser,
+    session: SessionDep,
+    request: Request,
+) -> Envelope[ElementOut]:
+    atmosphere = owned_atmosphere(session, user, atmosphere_id)
+    try:
+        element = add_layer(session, atmosphere, payload.description)
+    except LayerError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+    request.app.state.worker.submit_element(element.id, None)
+
+    return Envelope(data=serialize_element(element))
 
 
 @router.post("/{atmosphere_id}/quality/dismiss")

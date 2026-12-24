@@ -8,6 +8,7 @@ import { TuningControl } from './TuningControl'
 import { BinauralModal } from './BinauralModal'
 import { PromptModal } from './PromptModal'
 import { RegenerateModal } from './RegenerateModal'
+import { AddLayerModal } from './AddLayerModal'
 import { QualityModal } from './QualityModal'
 import { ResetSceneButton } from './ResetSceneButton'
 import { anyBusy, flaggedLayers } from '../quality'
@@ -22,6 +23,8 @@ function headerButtonStyle(isMobile: boolean) {
     ? { fontFamily: 'inherit', width: 40, height: 40, padding: 0, borderRadius: '50%', flexShrink: 0 }
     : { fontFamily: 'inherit', height: 36, padding: '0 14px', borderRadius: 12 }
 }
+
+const MAX_LAYERS = 12
 
 export interface AnimatedValues { vol: number; pan: number; depth: number }
 
@@ -127,6 +130,8 @@ interface Props {
   onResetScene: () => Promise<void>
   onRegenerateElement: (element: Element, feedback: string) => Promise<void>
   onDeleteElement: (element: Element) => Promise<void>
+  onAddElement: (description: string) => Promise<void>
+  onDuplicateElement: (element: Element) => Promise<void>
   onRegenerateScene: () => Promise<void>
   onQualityChoice: (rerender: Element[]) => Promise<void>
   actionError: string | null
@@ -148,7 +153,7 @@ export function DashboardView({
   session, playing, getAnalyser, onPlayPause,
   onVolumeChange, onMuteChange, onEQChange, onPanChange, onDepthChange, onIntervalChange, onTuningChange,
   onExport, onReset, onRename, onResetElement, onResetScene, onRegenerateElement, onDeleteElement, onRegenerateScene, onQualityChoice,
-  actionError, onDismissActionError,
+  actionError, onDismissActionError, onAddElement, onDuplicateElement,
   onStartAnimate, onStopAnimate,
   onBinauralToggle, onBinauralPreset, onBinauralLeftHz, onBinauralRightHz,
   binauralActive, binauralBeatHz, binauralLeftHz, binauralRightHz,
@@ -166,16 +171,24 @@ export function DashboardView({
     wasRenaming.current = renaming
   }, [renaming])
   const [regenerating, setRegenerating] = useState<Element | null>(null)
+  const [adding, setAdding] = useState(false)
+  const addBtnRef = useRef<HTMLButtonElement>(null)
+  const closeAdd = useCallback(() => {
+    setAdding(false)
+    addBtnRef.current?.focus()
+  }, [])
   const [submittingRegen, setSubmittingRegen] = useState(false)
   const [sceneRegenerating, setSceneRegenerating] = useState(false)
   const [qualitySubmitting, setQualitySubmitting] = useState(false)
   const [animating, setAnimating] = useState(false)
   const [animatedValues, setAnimatedValues] = useState<Map<string, AnimatedValues>>(new Map())
   const elements = session.elements ?? []
-  const allMuted = elements.length > 0 && elements.every(isSilent)
+  const audible = elements.filter((el) => el.audio_url !== null)
+  const allMuted = audible.length > 0 && audible.every(isSilent)
+  const full = elements.length >= MAX_LAYERS
 
   function handleMuteAll() {
-    for (const el of elements) onMuteChange(el.label, !allMuted)
+    for (const el of audible) onMuteChange(el.label, !allMuted)
   }
 
   const handleRegenerateSubmit = useCallback(async (feedback: string) => {
@@ -432,7 +445,8 @@ export function DashboardView({
               <TrackStrip
                 key={`${el.id}:${el.version}`}
                 element={el}
-                deletable={(session.elements ?? []).length > 1}
+                deletable={audible.some((other) => other.id !== el.id)}
+                onDuplicate={onDuplicateElement}
                 styleName={session.style?.name ?? null}
                 onRegenerate={setRegenerating}
                 onDelete={onDeleteElement}
@@ -451,6 +465,16 @@ export function DashboardView({
             )
           })}
         </div>
+
+        <button
+          ref={addBtnRef}
+          onClick={() => setAdding(true)}
+          disabled={full}
+          className={HEADER_BUTTON}
+          style={{ ...headerButtonStyle(false), height: isMobile ? 40 : 36, marginTop: -40, width: isMobile ? '100%' : undefined }}
+        >
+          {full ? `${MAX_LAYERS} layers is the most a scene holds` : '+ Add layer'}
+        </button>
 
       </main>
 
@@ -506,6 +530,8 @@ export function DashboardView({
         onSubmit={handleRegenerateSubmit}
         onClose={() => setRegenerating(null)}
       />
+
+      <AddLayerModal open={adding} onSubmit={onAddElement} onClose={closeAdd} />
 
       <QualityModal
         open={qualityOpen}

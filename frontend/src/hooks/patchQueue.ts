@@ -1,4 +1,4 @@
-import type { ElementMixUpdate } from '../types'
+import type { Atmosphere, ElementMixUpdate } from '../types'
 
 export const DEBOUNCE_MS = 250
 
@@ -10,12 +10,67 @@ interface PendingEntry {
   sending: Promise<void> | null
 }
 
+interface Edit {
+  value: unknown
+  settled: number | null
+}
+
+export type Edits = Map<number, ElementMixUpdate>
+
+export function withEdits(atmosphere: Atmosphere, edits: Edits): Atmosphere {
+  if (!atmosphere.elements || edits.size === 0) return atmosphere
+  return {
+    ...atmosphere,
+    elements: atmosphere.elements.map((el) => ({ ...el, ...edits.get(el.id) })),
+  }
+}
+
 export type SendPatch = (id: number, patch: ElementMixUpdate) => Promise<unknown>
 
 export function createPatchQueue(send: SendPatch) {
   const entries = new Map<number, PendingEntry>()
   const held = new Set<number>()
   let lock: Promise<unknown> = Promise.resolve()
+  const log = new Map<number, Map<string, Edit>>()
+  let sequence = 0
+
+  function editsOf(id: number) {
+    let edits = log.get(id)
+    if (!edits) {
+      edits = new Map()
+      log.set(id, edits)
+    }
+    return edits
+  }
+
+  function settle(id: number, sent: ElementMixUpdate) {
+    for (const [key, value] of Object.entries(sent)) {
+      const edit = editsOf(id).get(key)
+      if (edit && edit.value === value) edit.settled = ++sequence
+    }
+  }
+
+  function mark() {
+    return sequence
+  }
+
+  function editsSince(since: number): Edits {
+    const newer: Edits = new Map()
+    log.forEach((edits, id) => {
+      const patch = Array.from(edits).filter(([, edit]) => edit.settled === null || edit.settled > since)
+      if (patch.length > 0) {
+        newer.set(id, Object.fromEntries(patch.map(([key, edit]) => [key, edit.value])))
+      }
+    })
+    return newer
+  }
+
+  function record(id: number, values: Record<string, unknown>) {
+    const edits = editsOf(id)
+    for (const [key, value] of Object.entries(values)) {
+      if (edits.get(key)?.settled !== null) edits.set(key, { value, settled: ++sequence })
+    }
+  }
 
   function clearTimer(entry: PendingEntry) {
     if (entry.timer) clearTimeout(entry.timer)
@@ -40,6 +95,7 @@ export function createPatchQueue(send: SendPatch) {
       } catch (err) {
         console.error(`PATCH /elements/${id} failed`, err)
       } finally {
+        settle(id, patch)
         entry.sending = null
         if (Object.keys(entry.patch).length > 0) schedule(id)
       }
@@ -68,6 +124,9 @@ export function createPatchQueue(send: SendPatch) {
       entries.set(id, entry)
     }
     Object.assign(entry.patch, patch)
+    for (const [key, value] of Object.entries(patch)) {
+      editsOf(id).set(key, { value, settled: null })
+    }
     schedule(id)
   }
 
@@ -83,7 +142,10 @@ export function createPatchQueue(send: SendPatch) {
       const result = await action()
       for (const id of ids) {
         const entry = entries.get(id)
-        if (entry) for (const key of MIX_KEYS) delete entry.patch[key]
+        for (const key of MIX_KEYS) {
+          delete entry?.patch[key]
+          log.get(id)?.delete(key)
+        }
       }
       return result
     } finally {
@@ -113,5 +175,5 @@ export function createPatchQueue(send: SendPatch) {
     entries.forEach(clearTimer)
   }
 
-  return { enqueue, flushAll, replaceMix, takeAll, cancelTimers }
+  return { enqueue, flushAll, replaceMix, takeAll, cancelTimers, mark, editsSince, record }
 }

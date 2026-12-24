@@ -26,6 +26,7 @@ interface Props {
   onRegenerate: (element: Element) => void
   onDelete: (element: Element) => void
   onReset: (element: Element) => void
+  onDuplicate: (element: Element) => void
   deletable: boolean
   styleName?: string | null
 }
@@ -39,7 +40,7 @@ function hashLabel(label: string): number {
   return h >>> 0
 }
 
-export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVolume, animatedPan, animatedDepth, onVolumeChange, onMuteChange, onEQChange, onPanChange, onDepthChange, onIntervalChange, onRegenerate, onDelete, onReset, deletable, styleName }: Props) {
+export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVolume, animatedPan, animatedDepth, onVolumeChange, onMuteChange, onEQChange, onPanChange, onDepthChange, onIntervalChange, onRegenerate, onDelete, onDuplicate, onReset, deletable, styleName }: Props) {
   const blobSeed = hashLabel(element.label)
   const blobX = 20 + (blobSeed % 60)
   const blobY = 15 + ((blobSeed >> 8) % 70)
@@ -105,6 +106,7 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
   const isMusic = element.type === 'music'
   const regenerating = element.status === 'regenerating'
   const failed = element.status === 'failed'
+  const silent = element.audio_url === null
 
   const details = (
     <>
@@ -238,7 +240,7 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
         <path d="M21 12a9 9 0 1 1-6.22-8.56" />
       </svg>
       <span style={{ fontSize: 9, letterSpacing: '0.16em', color: 'var(--color-accent)', fontFamily: 'inherit', textTransform: 'uppercase' }}>
-        redoing
+        {silent ? 'adding' : 'redoing'}
       </span>
     </div>
   )
@@ -377,6 +379,8 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
         : '0 8px 20px color-mix(in srgb, var(--color-shade) 35%, transparent), 0 1px 3px color-mix(in srgb, var(--color-shade) 25%, transparent), inset 0 1px 0 color-mix(in srgb, var(--color-wash) 3%, transparent), inset 0 -1px 0 color-mix(in srgb, var(--color-shade) 25%, transparent)',
   }
 
+  const idle = silent && !regenerating
+
   const contentStyle = {
     zIndex: 1,
     opacity: regenerating ? 0.25 : 1,
@@ -408,7 +412,8 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
               >
                 {element.label}
               </button>
-              {volumeReadout}
+              {!silent && volumeReadout}
+              {idle && <span className="text-[10px] uppercase tracking-widest text-danger-bright">failed</span>}
               {menuButton}
             </div>
 
@@ -421,7 +426,7 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
               </div>
             )}
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div inert={silent} style={{ display: 'flex', alignItems: 'center', gap: '8px', opacity: silent ? 0.3 : 1 }}>
               <div style={{ flex: 1, minWidth: 0, padding: '0 4px 0 0' }}>{fader}</div>
               {spatialButton}
               {muteAndEq}
@@ -440,12 +445,16 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
           {regeneratingOverlay}
 
           <div className="relative w-full flex flex-col items-center" style={{ ...contentStyle, gap: '16px' }}>
-            {volumeReadout}
-            {fader}
-            {spatialButton}
+            {idle
+              ? <span className="text-[10px] uppercase tracking-widest text-danger-bright">failed</span>
+              : volumeReadout}
+            <div inert={silent} className="w-full flex flex-col items-center" style={{ gap: '16px', opacity: silent ? 0.3 : 1 }}>
+              {fader}
+              {spatialButton}
+            </div>
             <div className={`w-full h-px ${muted ? 'bg-surface-raised' : 'bg-line'}`} />
             {typeTag}
-            {muteAndEq}
+            <div inert={silent} style={{ opacity: silent ? 0.3 : 1 }}>{muteAndEq}</div>
           </div>
         </div>
       )}
@@ -465,6 +474,7 @@ export const TrackStrip = memo(function TrackStrip({ element, muted, animatedVol
         deletable={deletable}
         onRegenerate={() => onRegenerate(element)}
         onDelete={() => onDelete(element)}
+        onDuplicate={silent || regenerating ? undefined : () => onDuplicate(element)}
         onFrequency={isEvent ? () => setDensityOpen(true) : undefined}
         onReset={canResetMix(element) && hasMixEdits(element) ? () => onReset(element) : undefined}
         onClose={() => setMenuOpen(false)}
