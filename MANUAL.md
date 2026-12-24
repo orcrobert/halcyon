@@ -227,7 +227,11 @@ For the whole scene:
 - **Quality warnings**: clips flagged for clipping, bursts, dropouts, harshness
   or a loop-seam jump are listed; re-render them or keep them.
 
-**History** reopens any previous soundscape; edits persist server-side.
+**History** reopens any previous soundscape; edits persist server-side. It
+lists 20 scenes at a time (**Load more** for older ones), searches titles and
+prompts across all of them, and each row can be starred, renamed or deleted. The
+star beside the search box shows favourites only. A scene can also be renamed
+beside its title, once it has finished generating.
 
 ### 5.3 Account
 

@@ -5,11 +5,12 @@ import math
 
 import soundfile as sf
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
-from sqlmodel import Session, func, select
+from sqlmodel import Session
 
 from api.app.config import (
     DEFAULT_DURATION_S,
     MAX_STYLE_BYTES,
+    MAX_SEARCH_LENGTH,
     MAX_STYLE_S,
     MIN_STYLE_S,
 )
@@ -17,6 +18,7 @@ from api.app.deps import CurrentUser, SessionDep
 from api.app.models.schemas import (
     AtmosphereCreate,
     AtmosphereOut,
+    AtmosphereUpdate,
     DecompositionLayerOut,
     DecompositionRevise,
     DecompositionUpdate,
@@ -28,7 +30,7 @@ from api.app.models.schemas import (
 )
 from api.app.models.tables import Atmosphere, User, utcnow
 from api.app.routers.elements import serialize_element
-from api.app.services import storage
+from api.app.services import library, storage
 from api.app.services.decomposer import (
     DEFAULT_ROLE,
     normalize_elements,
@@ -179,6 +181,7 @@ def serialize_atmosphere(
     return AtmosphereOut(
         id=atmosphere.id,
         title=atmosphere.title,
+        favourite=atmosphere.favourite is True,
         prompt=atmosphere.prompt,
         duration_s=atmosphere.duration_s or DEFAULT_DURATION_S,
         use_events=atmosphere.use_events is not False,
@@ -206,18 +209,27 @@ def index(
     user: CurrentUser,
     session: SessionDep,
     page: int = Query(default=1, ge=1),
+    q: str = Query(default="", max_length=MAX_SEARCH_LENGTH),
+    favourite: bool = False,
+    cursor: str | None = Query(default=None, max_length=80),
 ) -> Page[AtmosphereOut]:
-    total = session.exec(
-        select(func.count(Atmosphere.id)).where(Atmosphere.user_id == user.id)
-    ).one()
+    try:
+        after = library.decode_cursor(cursor) if cursor else None
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="That page cursor is not valid.",
+        )
 
-    rows = session.exec(
-        select(Atmosphere)
-        .where(Atmosphere.user_id == user.id)
-        .order_by(Atmosphere.created_at.desc(), Atmosphere.id.desc())
-        .offset((page - 1) * PER_PAGE)
-        .limit(PER_PAGE)
-    ).all()
+    rows, total, next_cursor = library.list_page(
+        session,
+        user.id,
+        q=q,
+        favourite=favourite,
+        after=after,
+        offset=(page - 1) * PER_PAGE,
+        limit=PER_PAGE,
+    )
 
     return Page(
         data=[serialize_atmosphere(row) for row in rows],
@@ -226,6 +238,7 @@ def index(
             last_page=max(1, math.ceil(total / PER_PAGE)),
             per_page=PER_PAGE,
             total=total,
+            next_cursor=next_cursor,
         ),
     )
 
@@ -401,6 +414,33 @@ def show(
 ) -> Envelope[AtmosphereOut]:
     atmosphere = owned_atmosphere(session, user, atmosphere_id)
     return Envelope(data=serialize_atmosphere(atmosphere, include_elements=True))
+
+
+@router.patch("/{atmosphere_id}")
+def update(
+    atmosphere_id: int,
+    payload: AtmosphereUpdate,
+    user: CurrentUser,
+    session: SessionDep,
+) -> Envelope[AtmosphereOut]:
+    atmosphere = owned_atmosphere(session, user, atmosphere_id)
+
+    if payload.title is not None:
+        if atmosphere.status in ("pending", "generating"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Rename this atmosphere once it has finished generating.",
+            )
+        atmosphere.title = payload.title
+    if payload.favourite is not None:
+        atmosphere.favourite = payload.favourite
+
+    atmosphere.updated_at = utcnow()
+    session.add(atmosphere)
+    session.commit()
+    session.refresh(atmosphere)
+
+    return Envelope(data=serialize_atmosphere(atmosphere))
 
 
 @router.post("/{atmosphere_id}/quality/dismiss")
