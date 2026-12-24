@@ -12,8 +12,8 @@ paths:
 # CI, release and packaging rules
 
 - **CI** (`.github/workflows/ci.yml`) runs on pushes to `main` only, cancelling
-  superseded runs: ruff + pytest, the generator core tests, frontend lint /
-  typecheck / vitest / build, and an image job that boots the container
+  superseded runs: ruff + pytest, the generator core tests and a resolve of the
+  AudioCraft pins, frontend lint / typecheck / vitest / build, and an image job that boots the container
   read-only and runs `.github/scripts/mix_smoke.py` inside it.
 - **CodeQL** runs as GitHub's default setup (repository settings), scanning
   Python, TypeScript and the workflows. Do not add a `codeql.yml` workflow: an
@@ -35,7 +35,9 @@ paths:
   pinned the same way; resolve the SHA with
   `gh api repos/<owner>/<repo>/commits/<tag> --jq .sha`.
 - **Dependabot prefixes:** runtime npm and base-image bumps are `fix:` so they
-  ship a patch release; dev-dependency and action bumps are `chore:`.
+  ship a patch release; dev-dependency and action bumps are `chore:`. The `pip` entries for
+  `generators/` open no version updates and ignore the
+  [AudioCraft pins](../../generators/README.md#the-dependency-list-lives-in-one-place).
 - **The image installs non-editable**, so `DATA_DIR`, `FRONTEND_DIST` and
   `GENERATORS_DIR` are absolute paths set in the Dockerfile. `.dockerignore` is
   an allowlist: a new top-level path the image needs must be added there.

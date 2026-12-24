@@ -37,10 +37,12 @@ DECOMPOSED = {
 class RecordingWorker:
     def __init__(self) -> None:
         self.submitted: list[int] = []
+        self.runs: list[tuple[int, str | None]] = []
         self.elements: list[tuple[int, str | None]] = []
 
-    def submit(self, atmosphere_id: int) -> None:
+    def submit(self, atmosphere_id: int, run_token: str | None = None) -> None:
         self.submitted.append(atmosphere_id)
+        self.runs.append((atmosphere_id, run_token))
 
     def submit_element(self, element_id: int, feedback: str | None) -> None:
         self.elements.append((element_id, feedback))

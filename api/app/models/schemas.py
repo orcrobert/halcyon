@@ -16,8 +16,11 @@ from api.app.config import (
     MAX_INTERVAL_S,
     MAX_REVIEW_LAYERS,
     MAX_STYLE_BYTES,
+    MAX_TEXTURE_TAKES,
+    MAX_TITLE_LENGTH,
     MIN_DURATION_S,
     MIN_INTERVAL_S,
+    MIN_TEXTURE_TAKES,
 )
 
 T = TypeVar("T")
@@ -49,6 +52,7 @@ class PageMeta(BaseModel):
     last_page: int
     per_page: int
     total: int
+    next_cursor: str | None = None
 
 
 class Page(BaseModel, Generic[T]):
@@ -117,6 +121,9 @@ class SettingsUpdate(BaseModel):
     decomposer_prompt: str | None = Field(default=None, max_length=40000)
     theme: str | None = Field(default=None, max_length=64)
     review_decomposition: bool | None = None
+    texture_takes: int | None = Field(
+        default=None, ge=MIN_TEXTURE_TAKES, le=MAX_TEXTURE_TAKES
+    )
     reduce_blur: bool | None = None
     modal_token_id: str | None = Field(default=None, max_length=255)
     modal_token_secret: str | None = Field(default=None, max_length=255)
@@ -144,6 +151,7 @@ class SettingsOut(BaseModel):
     decomposer_prompt: str | None
     theme: str | None
     review_decomposition: bool
+    texture_takes: int
     reduce_blur: bool
     modal_token_id: str | None
     modal_token_set: bool
@@ -273,6 +281,11 @@ class ElementQuality(BaseModel):
     dismissed: bool
 
 
+class ElementTake(BaseModel):
+    audio_url: str
+    duration_s: float | None
+
+
 class ElementOut(BaseModel):
     id: int
     label: str
@@ -294,9 +307,12 @@ class ElementOut(BaseModel):
     pan: float
     depth: float
     tuning_hz: float
+    muted: bool
+    loop_phase: float = 0.0
     eq_json: list[dict[str, Any]] | None
     original: ElementOriginal
     audio_url: str | None
+    takes: list[ElementTake] = []
 
 
 class ElementMixUpdate(BaseModel):
@@ -304,6 +320,7 @@ class ElementMixUpdate(BaseModel):
     pan: float | None = Field(default=None, ge=-1, le=1)
     depth: float | None = Field(default=None, ge=0, le=1)
     tuning_hz: float | None = Field(default=None, ge=200, le=800)
+    muted: bool | None = None
     interval_min_s: float | None = Field(
         default=None, ge=MIN_INTERVAL_S, le=MAX_INTERVAL_S
     )
@@ -325,6 +342,12 @@ class ElementMixUpdate(BaseModel):
 
 class ElementRegenerate(BaseModel):
     feedback: str | None = Field(default=None, max_length=2000)
+
+
+class ElementAdd(BaseModel):
+    description: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+    ]
 
 
 class StyleReferenceIn(BaseModel):
@@ -349,6 +372,19 @@ class AtmosphereCreate(BaseModel):
     )
     use_events: bool = True
     style: StyleReferenceIn | None = None
+
+
+class AtmosphereUpdate(BaseModel):
+    title: (
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True, min_length=1, max_length=MAX_TITLE_LENGTH
+            ),
+        ]
+        | None
+    ) = None
+    favourite: bool | None = None
 
 
 class DecompositionElement(BaseModel):
@@ -393,6 +429,7 @@ class DecompositionRevise(BaseModel):
 class AtmosphereOut(BaseModel):
     id: int
     title: str | None
+    favourite: bool = False
     prompt: str
     duration_s: int
     use_events: bool
@@ -402,6 +439,8 @@ class AtmosphereOut(BaseModel):
     current_stage: str | None
     stage_detail: str | None = None
     error: str | None
+    has_plan: bool = False
+    started_at: Timestamp
     created_at: Timestamp
     updated_at: Timestamp
     generated_at: Timestamp | None

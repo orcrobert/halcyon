@@ -3,6 +3,7 @@ import re
 
 from api.app.config import MAX_REVIEW_LAYERS, ROLE_INTERVALS
 from api.app.services.prompts import (
+    adder_prompt,
     default_decomposer_prompt,
     refiner_prompt,
     reviser_prompt,
@@ -146,6 +147,24 @@ def refine_element(
         ensure_ascii=False,
     )
     system = refiner_prompt()
+    if not allow_events:
+        system = system + NO_EVENTS_NOTE
+    raw = complete_json(config, system, request)
+    return _parse_result(raw, allow_events)["elements"][0]
+
+
+def compose_element(
+    description: str,
+    scene: str,
+    siblings: list[str],
+    config: RunConfig,
+    allow_events: bool = True,
+) -> dict:
+    request = json.dumps(
+        {"scene": scene, "other_layers": siblings, "request": description},
+        ensure_ascii=False,
+    )
+    system = adder_prompt()
     if not allow_events:
         system = system + NO_EVENTS_NOTE
     raw = complete_json(config, system, request)

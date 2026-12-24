@@ -19,6 +19,9 @@ Applies to `api/` and `scripts/`. The cross-cutting rules in `AGENTS.md` still h
   boot `db.py` `_add_missing_columns` adds new columns to existing tables, and
   it only adds nullable ones. A new column on an existing table must be
   nullable (`Optional`, default `None`) or it never reaches a live database.
+- **Ids are never reused** for users, generators, atmospheres and elements:
+  `models/ids.py` allocates them from `id_counters`, so insert those through the
+  ORM. A background job whose row was deleted stops and removes its files.
 - Tests: `pytest api/tests`. The autouse `awake_generator` fixture stubs the
   generator readiness probe.
 
@@ -27,6 +30,9 @@ Applies to `api/` and `scripts/`. The cross-cutting rules in `AGENTS.md` still h
 - **Generation runs on one in-process worker thread**, started in the FastAPI
   lifespan. It is not a separate process. Anything left `generating` when the
   server restarts is reclaimed and marked `failed` on the next boot.
+- **A generation job writes only while it holds the run.** Change an
+  atmosphere's status through `services/runs.py` `transition`, and call
+  `_require_run` before any write in `run_generation`.
 - **The pipeline narrates itself through `Atmosphere.stage_detail`.** Every
   `_set_stage` call carries a human sentence built in `services/stages.py` from
   the `RunConfig` (provider, model, generator host) and the decomposition, and
@@ -112,12 +118,27 @@ Applies to `api/` and `scripts/`. The cross-cutting rules in `AGENTS.md` still h
   it as a per-element `duration`; the result is stored on `Element.clip_s`.
   Tuning constants live in code, never in the user-editable prompt. A missing or
   unknown role falls back to `texture`.
+- **Evolving layers come in takes.** `UserSettings.texture_takes` (1–3,
+  default `DEFAULT_TEXTURE_TAKES` = 2, resolved into `RunConfig.texture_takes`)
+  is how many independent clips a looping `texture` layer gets. Beds and events
+  always get one (`generator.py` `take_count`). `generate` appends the extra
+  takes to the same request with their own `index` and folds the replies back
+  into `takes_audio` on their layer. `check_results` ranks every take of a
+  layer by `quality_score`: the cleanest becomes the layer's clip, the others
+  survive only if nothing flagged them. Spare takes skip `analyze`: the persist
+  step runs them through the mixer's `match_take` against the analysed clip and
+  stores them as `{position}_{label}_take{n}.wav` on `Element.takes_json`
+  (`path`, `duration_s`), served at `GET /api/elements/{id}/audio?take={n}`.
+  The layer's EQ, volume and placement apply to every take. Regenerating a
+  layer replaces its takes and deleting it removes them.
 - **Event frequency comes from the LLM, timing from code.** An `event` element
   gets `playback: oneshot` and `interval_min_s`/`interval_max_s` from its
   `frequency` through `ROLE_INTERVALS`. The browser schedules it.
 - **Generator replies are matched by `index`, then `label`, then position.**
   The reference generator batches by `(type, seconds)` and so answers out of
-  order. Never zip the reply positionally.
+  order. Never zip the reply positionally. A label-only reply fills the next
+  unmatched request with that label, so the takes of a layer, which share its
+  label, each get their own clip; indexed replies claim their slots first.
 - **Every generated clip is checked, and re-rendering is the user's call.**
   `services/quality.py` `check_results` runs `mixer/mixer/effects/quality.py`
   `inspect_clip` over each reply before the mix. Silent or unreadable clips are
@@ -128,8 +149,17 @@ Applies to `api/` and `scripts/`. The cross-cutting rules in `AGENTS.md` still h
   `quality_dismissed`). A regeneration re-checks its layer and clears the
   dismissal. To calibrate the `QUALITY_*` thresholds, run
   `python -m scripts.check_clips <folder>` over real clips.
-- **Layers can be deleted and regenerated after the fact.** `DELETE
-  /api/elements/{id}` is permanent (row plus WAV) and refuses the last layer.
+- **Layers can be added, duplicated, deleted and regenerated after the fact.**
+  `services/layers.py` owns the rules: at most `MAX_REVIEW_LAYERS` per scene,
+  labels unique whatever the case, `position` of a later layer equal to its id
+  so file names are never reused, and `lock_scene` (a write before the read) to
+  serialise racing requests. Adding inserts a `regenerating` row with no audio
+  and queues the ordinary element job, which first composes the spec with
+  `api/prompts/adder.txt`; its role is stored in `decomposed_json`. Duplicating
+  copies the files in the request. An empty `audio_path` must stay safe
+  everywhere: such a layer is left out of the mix and of new takes. `DELETE
+  /api/elements/{id}` is permanent (row plus WAV) and refuses the last layer
+  with audio.
   `POST /api/elements/{id}/regenerate` queues a background job on the same
   worker thread: with feedback the layer goes through `refine_element` (the
   shipped `api/prompts/refiner.txt`) first, without it the stored prompt is

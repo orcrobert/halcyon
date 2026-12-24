@@ -180,12 +180,22 @@ Details in
      random intervals.
    - **Style clip**: upload a song and crop 1.5–4.5 s; music layers follow its
      sound through MusicGen-Style.
+   - **Takes per evolving layer** (Account → Language model → Workflow, 1–3,
+     default 2): evolving layers and music are rendered that many times and
+     playback crossfades between the versions in random order, so the loop is
+     harder to hear. Beds and events are rendered once. More takes mean a longer
+     wait. A layer's details show it, for example "10s loop · 2 takes".
 4. **Review layers** (if turned on in Account → Language model → Workflow): before anything is
    generated, edit the proposed layers by hand or ask the model to revise them
-   with a note. Closing the review discards the soundscape.
+   with a note. Closing the review discards the soundscape; **Cancel generation**
+   keeps it in history.
 5. **Wait.** The loading screen names each stage: decomposing, waking the
    generator (a Modal cold start takes a minute or two), generating, mixing,
-   saving.
+   saving. **Cancel generation** stops the run; a request already sent to the
+   model or generator may still finish in the background and is discarded.
+6. **Retry** a failed or cancelled soundscape from that screen or from History.
+   It reuses the layer plan but generates all audio again. If the plan itself
+   seems to be the problem, choose **Retry with a new plan**.
 
 ### 5.2 Mixing it
 
@@ -194,12 +204,23 @@ On the dashboard every layer is a strip:
 - **Volume**, **EQ** (low shelf 200 Hz, peak 1 kHz, high shelf 8 kHz on top of
   the automatic corrective EQ), **pan** (−1..1) and **depth** (reverb send,
   0..1). Edits save themselves.
+- **Mute**, per layer or all at once: saved with the layer, and each level comes
+  back on unmute.
 - **Density** on event layers: how often the one-shot recurs.
 - **Regenerate** (↻): say what you did not like and the layer is rewritten and
   generated again; leave the note empty to roll the same prompt again. It runs
   in the background and the strip comes back when it is done.
+- **Duplicate**: an immediate copy with the same audio, takes and mix, named
+  "Rain 2" and so on. A looping copy starts part way into the loop so the two do
+  not simply add up.
 - **Delete** (trash, click twice): permanent, the row and its WAV are gone. The
-  last layer cannot be deleted.
+  last layer with audio cannot be deleted.
+- **Reset mix** (layer menu): back to the automatic volume, pan, depth and EQ,
+  and unmuted. Offered only once something differs; tuning and density stay.
+- **Add layer** (below the strips): describe one sound. The language model turns
+  it into a layer, it is generated in the background and the mix is rebalanced.
+  A scene holds at most 12 layers. If it fails, **Regenerate** tries again and
+  **Delete** removes it.
 
 For the whole scene:
 
@@ -208,14 +229,21 @@ For the whole scene:
 - **Binaural beats**: a sine pair under the mix (default 200/208 Hz, ten
   presets).
 - **Animate**: slow autonomous drift of pan, volume and depth.
+- **Reset mix** (next to mute all, click twice): the same reset on every layer.
+  It discards your mix edits and is not available while a layer regenerates.
 - **Export**: render 30 s, 1, 2 or 5 minutes of the current mix to a WAV. The
-  same length always renders the same file.
+  same length always renders the same file. It uses the levels you set, also
+  while paused; the drift of Animate is not rendered.
 - **Take another**: generate the scene again as a *new* soundscape from the
   layers you have now, leaving this one untouched.
 - **Quality warnings**: clips flagged for clipping, bursts, dropouts, harshness
   or a loop-seam jump are listed; re-render them or keep them.
 
-**History** reopens any previous soundscape; edits persist server-side.
+**History** reopens any previous soundscape; edits persist server-side. It
+lists 20 scenes at a time (**Load more** for older ones), searches titles and
+prompts across all of them, and each row can be starred, renamed or deleted. The
+star beside the search box shows favourites only. A scene can also be renamed
+beside its title, once it has finished generating.
 
 ### 5.3 Account
 
@@ -250,7 +278,8 @@ see [`.claude/AUDIT.md`](.claude/AUDIT.md).
 | Generation fails after several minutes | the generator took longer than the 300 s request budget | shorter length, fewer layers, or a faster GPU |
 | Fails immediately with a key error | no key for the chosen provider | add one in Account → Language model, or switch to Ollama |
 | *… is disabled on this server* / *… needs the `claude` command* | CLI provider without `DECOMPOSER_ALLOW_CLI=true`, or no CLI installed | [CLI setup](SELF_HOSTING.md#language-models-through-a-cli) |
-| Failed with "interrupted by a server restart" | the API restarted mid-generation | generate again; nothing is left stranded |
+| Failed with "interrupted by a server restart" | the API restarted mid-generation | **Retry** it |
+| A retry stays *queued* | the worker is still waiting on an earlier request, possibly a cancelled one | wait; a generator request gives up after 300 s |
 | Fails at *decomposing* with a message about the layers | the model returned malformed or empty layers | try a clearer prompt or a larger model |
 | Creating fails with 422 | the style clip is too short, too long, too large or not audio | crop 1.5–4.5 s and try again |
 | Every generation fails at the mix stage in Docker | `/tmp` not writable | run with `--tmpfs /tmp` (compose already does) |

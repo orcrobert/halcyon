@@ -204,6 +204,23 @@ def test_a_manual_mix_edit_survives_a_neighbour_regenerating(
     assert after.original_volume != 1.4
 
 
+def test_a_muted_layer_stays_muted_when_regenerated(
+    client, auth, stub_pipeline, elements
+):
+    from api.app.services.pipeline import regenerate_element
+
+    client.patch(
+        f"/api/elements/{elements[0]['id']}", headers=auth, json={"muted": True}
+    )
+
+    regenerate_element(elements[0]["id"], None)
+    after = row(elements[0]["id"])
+
+    assert after.version == 2
+    assert after.muted is True
+    assert after.volume > 0
+
+
 def test_regeneration_failure_is_recorded_on_the_element(
     client, auth, stub_pipeline, elements, monkeypatch
 ):

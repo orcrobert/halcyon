@@ -22,6 +22,8 @@ def _config(**overrides) -> RunConfig:
 
 
 class _Recorder:
+    status_code = 200
+
     def __init__(self, payload: dict) -> None:
         self.payload = payload
         self.url: str | None = None

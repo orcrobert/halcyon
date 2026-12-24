@@ -20,6 +20,17 @@ Pure scheduling and maths helpers (`hooks/eventScheduler.ts`,
   (`bg-surface`, `text-ink-dim`, `var(--color-accent)`) or the `alpha()` helper
   in `src/theme.ts`. SVG attributes and canvas contexts cannot resolve `var()`:
   see [design-tokens.md](../docs/design-tokens.md).
+- **Phones get their own layout below 640 px.** `hooks/useIsMobile.ts` is the
+  one breakpoint: layer strips become full-width rows with a horizontal fader,
+  the EQ panel switches to horizontal sliders (also on short landscape
+  screens), the binaural modal stacks the ears above a two-column preset grid,
+  and the tuning panel slides up from a tab at the bottom. Anchored popovers
+  place themselves through `hooks/popoverPlacement.ts`, which flips them below
+  the anchor, caps their height to the viewport and leaves the rest to scroll. Never rely on hover
+  alone: anything a tooltip shows needs a tap path too.
+- **The global reset in `index.css` beats Tailwind spacing.** `* { margin: 0;
+  padding: 0 }` is unlayered, so `px-*`, `py-*` and `m*-auto` do nothing. Set
+  spacing inline.
 - **Themes are presets over the token ramps.** `src/themes.ts` holds twenty
   specs; `themeVariables()` expands each into the primitive layer in OKLab. Add
   a spec, never a hand-written ramp. The choice lives on `UserSettings.theme`
@@ -51,6 +62,15 @@ Pure scheduling and maths helpers (`hooks/eventScheduler.ts`,
   `Element.duration_s` stays the unpadded length, so derive the loop region as
   `(buffer.duration - duration_s) / 2` and play the interior. A file with no
   padding falls back to looping the whole buffer. One-shots are never padded.
+- **A layer with takes plays as a take lane, not a looping source.** When
+  `Element.takes` is non-empty, `useAudioEngine` plays the clip and its takes
+  one after another in random order (never the same take twice in a row),
+  overlapping each pair by an equal-power crossfade of `takeCrossfade` (2 s,
+  at most a quarter of the shortest take). Each take plays its own unpadded
+  region. The pure maths lives in `hooks/takeScheduler.ts`; the lane is fed by
+  the same scheduler tick as events, `TAKE_LOOKAHEAD_S` ahead, and export plans
+  it with `planTakes` from the seeded PRNG. All takes go through the layer's
+  one SoundTouch node and filter chain.
 - **Events are scheduled in the browser, never baked into a WAV.** An `event`
   element is one short clip with `playback: oneshot` and
   `interval_min_s`/`interval_max_s`. `hooks/eventScheduler.ts` is pure and
@@ -58,6 +78,9 @@ Pure scheduling and maths helpers (`hooks/eventScheduler.ts`,
   `ctx.suspend()` pauses it with no extra state. Events bypass the SoundTouch
   worklet: global tuning is for tonal layers. Export plans triggers from a
   seeded PRNG so the same length renders the same file.
+- **A layer may have no audio** (`audio_url` null while it is added or after
+  that failed). The engine skips it and its strip controls are inert.
+  Duplicates carry `loop_phase`; see `hooks/loopPhase.ts`.
 - **Released audio tracks must be disconnected.** The SoundTouch worklet never
   lets its processor go idle, so a track left connected after release keeps
   rendering, and each rebuild adds another one. `releaseTrack` disconnects the

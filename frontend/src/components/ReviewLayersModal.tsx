@@ -8,10 +8,11 @@ interface Props {
   onConfirm: (elements: DecompositionElement[]) => Promise<void>
   onRevise: (feedback: string, elements: DecompositionElement[]) => Promise<DecompositionElement[]>
   onDiscard: () => Promise<void>
+  onStop: () => Promise<void>
 }
 
 type Mode = 'edit' | 'ask'
-type Busy = 'confirm' | 'revise' | 'discard' | null
+type Busy = 'confirm' | 'revise' | 'discard' | 'stop' | null
 
 interface DraftLayer extends DecompositionElement {
   key: number
@@ -81,7 +82,7 @@ function problemWith(layers: DraftLayer[]): string | null {
   return null
 }
 
-export function ReviewLayersModal({ atmosphere, onConfirm, onRevise, onDiscard }: Props) {
+export function ReviewLayersModal({ atmosphere, onConfirm, onRevise, onDiscard, onStop }: Props) {
   const [visible, setVisible] = useState(false)
   const [mode, setMode] = useState<Mode>('edit')
   const [layers, setLayers] = useState<DraftLayer[]>(() => toDraft(atmosphere.decomposition ?? []))
@@ -195,6 +196,17 @@ export function ReviewLayersModal({ atmosphere, onConfirm, onRevise, onDiscard }
     } catch (e) {
       setError(extractErrors(e).message)
     } finally {
+      setBusy(null)
+    }
+  }
+
+  async function handleStop() {
+    setBusy('stop')
+    setError(null)
+    try {
+      await onStop()
+    } catch (e) {
+      setError(extractErrors(e).message)
       setBusy(null)
     }
   }
@@ -402,6 +414,15 @@ export function ReviewLayersModal({ atmosphere, onConfirm, onRevise, onDiscard }
                 style={{ padding: '10px 4px' }}
               >
                 Discard
+              </button>
+              <button
+                onClick={handleStop}
+                disabled={locked}
+                title="Stop here and keep the plan in your history"
+                className="mr-auto text-[12px] text-ink-faint hover:text-ink-soft transition rounded-lg disabled:opacity-40"
+                style={{ padding: '10px 4px' }}
+              >
+                {busy === 'stop' ? 'Cancelling…' : 'Cancel generation'}
               </button>
               <button
                 onClick={handleConfirm}

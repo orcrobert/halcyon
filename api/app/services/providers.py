@@ -9,7 +9,7 @@ from typing import Callable
 
 import requests
 
-from api.app.config import settings
+from api.app.config import DEFAULT_BASE_URLS, settings
 from api.app.services.runconfig import RunConfig
 
 REQUEST_TIMEOUT_S = 120
@@ -109,6 +109,11 @@ def _complete_openai(config: RunConfig, system_prompt: str, user_prompt: str) ->
         },
         timeout=REQUEST_TIMEOUT_S,
     )
+    if response.status_code in (401, 403) and not config.decomposer_api_key:
+        raise ValueError(
+            f"{provider.label} needs an API key for this base URL. "
+            "Add your own in your account settings."
+        )
     response.raise_for_status()
     return response.json()["choices"][0]["message"]["content"].strip()
 
@@ -219,7 +224,7 @@ PROVIDERS: dict[str, Provider] = {
         key="ollama",
         label="Ollama",
         default_model="mistral",
-        default_base_url="http://localhost:11434",
+        default_base_url=DEFAULT_BASE_URLS["ollama"],
         requires_api_key=False,
         complete=_complete_ollama,
     ),
@@ -227,7 +232,7 @@ PROVIDERS: dict[str, Provider] = {
         key="openai",
         label="OpenAI-compatible API",
         default_model="gpt-4o-mini",
-        default_base_url="https://api.openai.com/v1",
+        default_base_url=DEFAULT_BASE_URLS["openai"],
         requires_api_key=True,
         complete=_complete_openai,
     ),

@@ -56,6 +56,11 @@ export interface ElementQuality {
   dismissed: boolean
 }
 
+export interface ElementTake {
+  audio_url: string
+  duration_s: number | null
+}
+
 export interface Element {
   id: number
   label: string
@@ -77,6 +82,8 @@ export interface Element {
   pan: number
   depth: number
   tuning_hz: number
+  muted: boolean
+  loop_phase: number
   eq_json: EQBand[] | null
   original: {
     volume: number
@@ -85,9 +92,10 @@ export interface Element {
     eq_json: EQBand[] | null
   }
   audio_url: string | null
+  takes: ElementTake[]
 }
 
-export type AtmosphereStatus = 'pending' | 'generating' | 'awaiting_review' | 'ready' | 'failed'
+export type AtmosphereStatus = 'pending' | 'generating' | 'awaiting_review' | 'ready' | 'failed' | 'cancelled'
 
 export type LayerRole = 'bed' | 'texture' | 'event'
 
@@ -129,6 +137,7 @@ export interface StyleReferenceUpload {
 export interface Atmosphere {
   id: number
   title: string | null
+  favourite: boolean
   prompt: string
   duration_s: number
   use_events: boolean
@@ -138,6 +147,8 @@ export interface Atmosphere {
   current_stage: string | null
   stage_detail: string | null
   error: string | null
+  has_plan: boolean
+  started_at: string
   generated_at: string | null
   created_at: string
   updated_at: string
@@ -153,6 +164,7 @@ export interface PaginatedResponse<T> {
     last_page: number
     per_page: number
     total: number
+    next_cursor: string | null
   }
 }
 
@@ -161,6 +173,7 @@ export type ElementMixUpdate = Partial<{
   pan: number
   depth: number
   tuning_hz: number
+  muted: boolean
   interval_min_s: number
   interval_max_s: number
   eq_json: EQBand[]
@@ -188,6 +201,7 @@ export interface Settings {
   decomposer_prompt: string | null
   theme: string | null
   review_decomposition: boolean
+  texture_takes: number
   reduce_blur: boolean
   modal_token_id: string | null
   modal_token_set: boolean
@@ -303,6 +317,7 @@ export type SettingsUpdate = Partial<{
   decomposer_prompt: string
   theme: string
   review_decomposition: boolean
+  texture_takes: number
   reduce_blur: boolean
   modal_token_id: string
   modal_token_secret: string

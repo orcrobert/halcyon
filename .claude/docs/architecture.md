@@ -33,7 +33,27 @@ Definitive reference for how the system fits together. Skim
   `false` from `process()`, so a released track that stays connected keeps
   rendering for the life of the page.
 - **Persistence of edits**: `hooks/useDebouncedPatcher.ts` batches mix edits and
+  `PATCH`es them to the API (250 ms debounce, flush on unload). The queue is
+  `hooks/patchQueue.ts`. Duplicate sends the whole queue first, and a poll
+  during a layer job keeps edits its response cannot contain yet.
+- **Reset**: restores volume, pan, depth, EQ and unmutes (`services/mix.py`);
+  tuning and event intervals stay. The browser first sends the layers' pending
+  edits and waits for them, holds new ones until the reset answers, and drops
+  held mix edits on success. A regenerating layer, or a failed one without
+  audio, is not reset; the scene-wide reset is refused while any layer
+  regenerates. The engine crossfades the corrective filters when they differ.
   `PATCH`es them to the API (250 ms debounce, flush on unload).
+- **Copies**: `Element.loop_phase` offsets a duplicated loop, in live playback
+  and export alike, so identical clips do not run in phase. Live offsets count
+  from the moment the tracks were started, so a copy that joins later lands
+  where a reload would put it. A take lane skips into its first take instead
+  (`hooks/loopPhase.ts`). Layers without audio are not loaded at all. A
+  duplicate joins the running graph; an added layer arrives through the same
+  full reload as a regeneration.
+- **Mute**: stored apart from the level as `Element.muted` (null means not
+  muted). Muting saves only `muted`; the engine plays gain 0. Unmuting a layer
+  whose `volume` is 0 restores `original.volume`. Reset clears it, regeneration
+  keeps it, a new take starts unmuted. `hooks/mixState.ts` holds these rules.
 - **Other hooks**: `eventScheduler.ts` (pure one-shot scheduling, seeded for
   export), `styleClip.ts` (style-clip crop maths), `generatorStore.ts` (the one
   copy of the generator list).
@@ -69,8 +89,14 @@ Definitive reference for how the system fits together. Skim
   `Element.status`/`error`/`version` track a single layer being regenerated.
   `Element.playback`/`clip_s`/`interval_min_s`/`interval_max_s` describe how a
   layer repeats, and `source`/`source_json` where its audio came from.
+  `loop_phase` is the fraction of the loop a duplicated layer starts at (null
+  means 0). A layer being added has an empty `audio_path` until its first
+  successful generation, and keeps the user's description in
+  `source_json.description` until the LLM has turned it into a spec.
   `quality_json` holds the issues the quality check found in the clip and
-  `quality_dismissed` whether the user chose to keep it. `original_*` columns on `Element` store the mixer's computed
+  `quality_dismissed` whether the user chose to keep it. `takes_json` lists a
+  looping texture layer's spare takes (`path`, `duration_s`), which the browser
+  crossfades between; `UserSettings.texture_takes` sets how many. `original_*` columns on `Element` store the mixer's computed
   defaults so the UI can reset. `UserSettings` holds per-user provider config.
 - **Updates** (`routers/updates.py`, `services/updates.py`): the image carries
   its release in `HALCYON_VERSION` (a build arg the release sets). `/api/admin/updates`
@@ -89,6 +115,20 @@ Definitive reference for how the system fits together. Skim
   `queue.Queue`. `services/pipeline.py` is the job body — `run_generation` for a
   whole atmosphere, `regenerate_element` for one layer, both serialized on that
   one thread.
+- **Cancel and retry** (`services/runs.py`): every submit writes a new
+  `Atmosphere.run_token` and queues it with the id. Each write by
+  `run_generation` is preceded, in the same transaction, by a conditional update
+  on that token and a running status, so a cancelled or superseded run writes
+  nothing, and of a cancel and a final save exactly one wins. `POST
+  /{id}/cancel` covers `pending`, `generating` and `awaiting_review` and sets
+  `cancelled`. A queued job is then skipped; a running one stops at its next
+  stage boundary or wake tick. An LLM or generator request already in flight is
+  not aborted: it keeps the worker busy until it returns, and the result is
+  discarded. `POST /{id}/retry` is manual, covers `failed` and `cancelled`, and
+  keeps the prompt, style clip, duration and layer plan. Audio is never resumed,
+  because one generator call produces every layer. `?fresh_plan=true` drops the
+  plan so the LLM is asked again. `queued_at` records the retry and
+  `AtmosphereOut.started_at` falls back to `created_at`.
 - **Providers** (`services/providers.py`): a registry of LLM backends — `gemini`
   (native), `ollama` (native), `openai` (any OpenAI-compatible endpoint), and
   the `local_cli` providers `claude_cli` and `codex_cli`, which run the CLI as a
@@ -106,7 +146,8 @@ Definitive reference for how the system fits together. Skim
   prompt behind per-layer regeneration and the reviser prompt behind layer
   review are shipped only, not user-editable.
 - **Layer review**: with `UserSettings.review_decomposition` on, `run_generation`
-  stops after a fresh decomposition, stores it in `decomposed_json` and parks
+  stops after a fresh decomposition (every decomposition is stored in
+  `decomposed_json` as soon as the LLM returns it) and parks
   the atmosphere at `status="awaiting_review"` (`current_stage="reviewing"`),
   freeing the worker. `AtmosphereOut.decomposition` exposes the layers only in
   that state. `PUT /{id}/decomposition` takes the edited list, runs it through
@@ -115,15 +156,17 @@ Definitive reference for how the system fits together. Skim
   /{id}/decomposition/revise` sends the draft and a note to the reviser prompt
   synchronously and stores the answer, still awaiting review. Discarding is a
   plain `DELETE`. A paused atmosphere is not reclaimed on restart, and a new
-  take never pauses because it already carries a decomposition.
+  take never pauses because it already carries a decomposition. A plan cancelled
+  before confirmation (`plan_unreviewed`) is reviewed again on retry.
 - **Quality check** (`services/quality.py`): `check_results` sits between
   `generate` and `analyze` in both `run_generation` and `regenerate_element`.
   It decodes each reply, runs `inspect_clip`, drops silent or unreadable clips
-  and tags the rest with their issues. It never re-renders anything itself.
+  and tags the rest with their issues. A layer that came back in several takes
+  keeps its cleanest take as the clip and only unflagged ones as spares. It never re-renders anything itself.
   The browser asks first, and a re-render is an ordinary element regeneration.
 - **Storage** (`services/storage.py`): audio at
-  `DATA_DIR/audio/{atmosphere_id}/{position}_{label}.wav`, with path-escape
-  checks on read.
+  `DATA_DIR/audio/{atmosphere_id}/{position}_{label}.wav`, spare takes at
+  `{position}_{label}_take{n}.wav`, with path-escape checks on read.
 - **Secrets** (`security.py`): per-user API keys encrypted with Fernet, keyed off
   `SECRET_KEY` or an auto-generated `DATA_DIR/secret.key`.
 - **Config**: `config.py` (pydantic-settings) reads the repo-root `.env` and
@@ -159,8 +202,18 @@ Effects:
   (`tone`, `masking`, `both`), which the EQ panel shows. The before/after
   benchmark is `experiments/masking_eq/`.
 - **`volume.py`**: perceptual weighting (mid energy, onset density, bandwidth,
-  type) → target dB per element relative to the loudest-weighted anchor, minus a
-  spectral-overlap penalty, clamped to a gain range.
+  type) → offsets at 6 dB per score unit, capped at 18 dB below the highest
+  score. The loudness anchor is mean signal power weighted by those offsets,
+  so nearly equal scores cannot switch the anchor abruptly. Spectral overlap
+  adds up to 3 dB attenuation per pair, shared equally at equal levels and
+  shifted smoothly toward the louder source over a 6 dB level difference.
+  Total overlap attenuation is capped at 6 dB per layer. Gains remain
+  0.15–1.0; a single layer keeps unity gain. Energy bands transition smoothly
+  over two octaves around 300 Hz and 3 kHz. Onset density contributes only
+  when the 50 ms RMS envelope has sufficient variation (3–9 dB between its
+  5th and 95th percentiles), avoiding onset priority for steady tones.
+  Existing saved mixes retain their
+  settings until generation or regeneration recomputes them.
 - **`spatial.py`**: per-element spectral features → a `reach` score drives pan
   placement (alternating sides, spectral-similarity clustering, minimum
   separation); loudness/HF/onset drive `depth`. Degrades to centre/no-depth if
@@ -168,7 +221,11 @@ Effects:
 - **`looping.py`**: cross-correlation loop-point search + equal-power crossfade
   so every clip loops seamlessly (infinite playback). `pad_for_looping` adds
   `LOOP_PAD_S` of each end past the loop points before the API stores a loop
-  clip, so the browser's resampler never starves at the seam.
+  clip, so the browser's resampler never starves at the seam. Generation and
+  regeneration store the unpadded frame count divided by sample rate in
+  `Element.duration_s` without rounding. The browser uses this duration to
+  derive the padded interior for playback and export. Previously rounded
+  durations remain unchanged until their layer is regenerated.
 - **`events.py`**: one-shots. `trim_to_envelope` cuts a clip to its audible
   part; `place_events` sets each event `EVENT_OFFSET_DB` under the loudest loop
   layer (or `EVENT_FALLBACK_ANCHOR_DB` with no loop layer), centred, at
@@ -245,7 +302,7 @@ Frontend                    API                          LLM      Generator
 | Events    | rare 30-90 s, occasional 8-25 s, frequent 3-8 s | `config.py` |
 | Scheduler | 100 ms tick, 0.25 s lookahead (2 s hidden), 2 voices | `eventScheduler.ts` |
 | Export    | 30 / 60 / 120 / 300 s, seeded per element | `useAudioEngine` |
-| Poll      | 1.5 s interval, 20 s stuck-pending guard, 10 min timeout | `atmospheres.ts` |
+| Poll      | 1.5 s interval, 6 consecutive failures with backoff to 10 s (401 and 404 stop at once), 6 min stuck-pending guard, 10 min timeout | `atmospheres.ts` |
 | Generator | 300 s request timeout; readiness polled every 3 s for up to 120 s; probe 10 s | `services/generator.py` |
 | CLI LLM   | 240 s per call | `services/providers.py` |
 | Progress  | decomposing 10, reviewing 15, waking 20, generating 30, mixing 70, persisting 90, ready 100 | `services/stages.py` |
@@ -274,15 +331,21 @@ Every route needs a bearer token unless noted. Interactive docs are disabled.
 | `POST /api/generators/{id}/activate`, `POST /api/generators/{id}/test` | make active, probe `GET /` |
 | `POST /api/generators/modal` | create a Modal generator and deploy it (202) |
 | `PUT /api/generators/{id}/options`, `POST /api/generators/{id}/deploy` | change options, redeploy (202) |
-| `GET /api/atmospheres`, `POST /api/atmospheres` | history page, start a generation (202) |
+| `GET /api/atmospheres`, `POST /api/atmospheres` | history page, start a generation (202). `GET` takes `q` (title or prompt), `favourite` and `cursor` (`meta.next_cursor`); `page` still works |
+| `PATCH /api/atmospheres/{id}` | set `title` (409 while pending or generating) or `favourite` |
 | `GET /api/atmospheres/{id}`, `DELETE /api/atmospheres/{id}` | poll or open one, delete it with its audio |
 | `POST /api/atmospheres/{id}/regenerate` | a new take as a new atmosphere (202) |
+| `POST /api/atmospheres/{id}/cancel` | stop a queued, running or paused generation; 409 otherwise |
+| `POST /api/atmospheres/{id}/retry` | queue a failed or cancelled atmosphere again (202), 409 otherwise |
 | `PUT /api/atmospheres/{id}/decomposition` | confirm reviewed layers and queue generation (202) |
 | `POST /api/atmospheres/{id}/decomposition/revise` | ask the LLM to revise the layers under review |
 | `POST /api/atmospheres/{id}/quality/dismiss` | keep flagged clips |
+| `POST /api/atmospheres/{id}/reset` | restore the mixer's values on every layer |
+| `POST /api/atmospheres/{id}/elements` | add a layer from a `description` to a ready scene (202) |
+| `POST /api/elements/{id}/duplicate` | copy a layer, audio and mix included (201) |
 | `PATCH /api/elements/{id}`, `POST /api/elements/{id}/reset` | live mix edits, restore the mixer's values |
 | `POST /api/elements/{id}/regenerate`, `DELETE /api/elements/{id}` | re-render one layer (202), delete it |
-| `GET /api/elements/{id}/audio` | the layer's WAV |
+| `GET /api/elements/{id}/audio` | the layer's WAV; `?take={n}` for its spare takes |
 | `GET /api/admin/users`, `POST /api/admin/users` | admin: list, create accounts |
 | `GET`, `PATCH`, `DELETE /api/admin/users/{id}` | admin: show, edit, delete one |
 | `/api/admin/users/{id}/settings`, `/api/admin/users/{id}/generators/…` | admin: the settings and generator routes above, for that account |

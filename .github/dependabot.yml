@@ -25,6 +25,36 @@ updates:
       frontend:
         update-types: [minor, patch]
 
+  - package-ecosystem: pip
+    directory: /generators/core
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: fix
+    ignore:
+      - dependency-name: torch
+      - dependency-name: torchvision
+      - dependency-name: torchaudio
+      - dependency-name: xformers
+      - dependency-name: transformers
+
+  - package-ecosystem: pip
+    directory: /generators/huggingface
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 0
+    commit-message:
+      prefix: fix
+    ignore:
+      - dependency-name: torch
+      - dependency-name: torchvision
+      - dependency-name: torchaudio
+      - dependency-name: xformers
+      - dependency-name: transformers
+
   - package-ecosystem: docker
     directory: /
     schedule:

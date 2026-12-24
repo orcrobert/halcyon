@@ -127,8 +127,9 @@ carries the Modal ones because `generators/modal/deploy.py` reads the repo-root
 
 Every decomposer value is an **instance default**. Each user can override the
 provider, model, base URL, API key and system prompt from their account page, so
-one instance can serve people using different models. Switching provider drops
-the instance key, so one provider's key is never sent to another.
+one instance can serve people using different models. The instance key is used
+only with the instance's own provider and base URL: a user who changes either
+needs their own key, unless their server takes none.
 
 The system prompt shipped in `api/prompts/decomposer.txt` is the default for
 everyone. A user who edits it in the account page stores their own copy;
@@ -715,6 +716,10 @@ cold host as unreachable; warm it and test again.
 - `prompt` is the text to generate from.
 - `index` is the element's position in the request. Echo it back and the API
   matches your reply to the right layer no matter what order you answer in.
+- An evolving layer can appear more than once, with the same label and prompt
+  but its own `index`. Those are extra takes of one layer, which the browser
+  crossfades between, so generate each one independently (sampled, never from a
+  fixed seed) and echo each `index`. How many is a per-user setting.
 - The per-element `duration` is the seconds to generate for that element. Beds,
   stationary noise-like material the browser loops, ask for 4 s; one-shot events
   ask for 2 s; evolving layers and music ask for the length the user chose next

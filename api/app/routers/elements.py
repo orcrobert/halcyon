@@ -9,10 +9,13 @@ from api.app.models.schemas import (
     ElementOut,
     ElementQuality,
     ElementRegenerate,
+    ElementTake,
     Envelope,
 )
 from api.app.models.tables import Element, User, utcnow
 from api.app.services import storage
+from api.app.services.layers import LayerError, duplicate_layer
+from api.app.services.mix import can_reset, reset_mix
 
 router = APIRouter(prefix="/api/elements", tags=["elements"])
 
@@ -46,6 +49,8 @@ def serialize_element(element: Element) -> ElementOut:
         pan=element.pan,
         depth=element.depth,
         tuning_hz=element.tuning_hz,
+        muted=bool(element.muted),
+        loop_phase=element.loop_phase or 0.0,
         eq_json=element.eq_json,
         original=ElementOriginal(
             volume=element.original_volume,
@@ -58,6 +63,16 @@ def serialize_element(element: Element) -> ElementOut:
             if element.audio_path
             else None
         ),
+        takes=[
+            ElementTake(
+                audio_url=(
+                    f"/api/elements/{element.id}/audio"
+                    f"?take={number}&v={element.version or 1}"
+                ),
+                duration_s=take.get("duration_s"),
+            )
+            for number, take in enumerate(element.takes_json or [], start=1)
+        ],
     )
 
 
@@ -102,12 +117,14 @@ def reset(
 ) -> Envelope[ElementOut]:
     element = owned_element(session, user, element_id)
 
-    element.volume = element.original_volume
-    element.pan = element.original_pan
-    element.depth = element.original_depth
-    element.eq_json = element.original_eq_json
-    element.tuning_hz = 440.0
+    if not can_reset(element):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This layer cannot be reset right now.",
+        )
 
+    reset_mix(element)
+    element.atmosphere.updated_at = utcnow()
     session.add(element)
     session.commit()
     session.refresh(element)
@@ -144,34 +161,60 @@ def regenerate(
     return Envelope(data=serialize_element(element))
 
 
+@router.post("/{element_id}/duplicate", status_code=status.HTTP_201_CREATED)
+def duplicate(
+    element_id: int, user: CurrentUser, session: SessionDep
+) -> Envelope[ElementOut]:
+    element = owned_element(session, user, element_id)
+    try:
+        copy = duplicate_layer(session, element)
+    except LayerError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+    return Envelope(data=serialize_element(copy))
+
+
 @router.delete("/{element_id}", status_code=status.HTTP_204_NO_CONTENT)
 def destroy(element_id: int, user: CurrentUser, session: SessionDep) -> Response:
     element = owned_element(session, user, element_id)
     atmosphere = element.atmosphere
 
-    if len(atmosphere.elements) <= 1:
+    if not any(
+        row.id != element.id and row.audio_path for row in atmosphere.elements
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An atmosphere needs at least one layer.",
         )
 
     audio_path = element.audio_path
+    takes = element.takes_json
     session.delete(element)
     atmosphere.updated_at = utcnow()
     session.add(atmosphere)
     session.commit()
 
     storage.delete_element_audio(audio_path)
+    storage.delete_take_audio(takes)
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{element_id}/audio")
-def audio(element_id: int, user: CurrentUser, session: SessionDep) -> FileResponse:
+def audio(
+    element_id: int, user: CurrentUser, session: SessionDep, take: int = 0
+) -> FileResponse:
     element = owned_element(session, user, element_id)
+    takes = element.takes_json or []
+
+    if not 0 <= take <= len(takes):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Take not found."
+        )
+    relative = takes[take - 1].get("path", "") if take else element.audio_path
 
     try:
-        path = storage.resolve_audio(element.audio_path)
+        path = storage.resolve_audio(relative)
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail="Audio file not found."

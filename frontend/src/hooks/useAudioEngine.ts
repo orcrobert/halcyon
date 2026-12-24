@@ -19,6 +19,15 @@ import {
   planTriggers,
   type TriggerShape,
 } from './eventScheduler'
+import {
+  TAKE_LOOKAHEAD_S,
+  equalPowerCurve,
+  nextTake,
+  planTakes,
+  takeCrossfade,
+} from './takeScheduler'
+import { exportLevels, mixOf } from './mixState'
+import { loopStartOffset, takeSkip } from './loopPhase'
 import type { Element, EQBand } from '../types'
 
 function audioBufferToWav(buffer: AudioBuffer): ArrayBuffer {
@@ -65,6 +74,7 @@ const REVERB_IR_DURATION_S = 2.5
 const REVERB_IR_DECAY = 3.0
 const SOURCE_RELEASE_S = 0.03
 const TRACK_DISCONNECT_GRACE_S = 0.1
+const CORRECTION_FADE_S = 0.03
 const ANIMATE_PUSH_INTERVAL_S = 1 / 30
 const LOOP_PAD_MIN_S = 0.005
 
@@ -111,6 +121,22 @@ interface EventLane {
   maxS: number
 }
 
+interface TakeClip {
+  buffer: AudioBuffer
+  offset: number
+  duration: number
+}
+
+interface TakeLane {
+  clips: TakeClip[]
+  rng: () => number
+  voices: Set<AudioBufferSourceNode>
+  current: number
+  nextAt: number
+  crossfade: number
+  input: AudioNode
+}
+
 interface TrackNode {
   input: AudioNode
   masterGain: GainNode
@@ -120,7 +146,9 @@ interface TrackNode {
   source: AudioBufferSourceNode | null
   pitchNode: SoundTouchNode | null
   filters: [BiquadFilterNode, BiquadFilterNode, BiquadFilterNode]
+  correction: Correction
   lane: EventLane | null
+  takes: TakeLane | null
   basePan: number
 }
 
@@ -132,8 +160,14 @@ interface ChainParams {
   depth: number
 }
 
+interface Correction {
+  head: AudioNode
+  output: GainNode
+}
+
 interface TrackChain {
   input: AudioNode
+  correction: Correction
   filters: [BiquadFilterNode, BiquadFilterNode, BiquadFilterNode]
   masterGain: GainNode
   panner: StereoPannerNode
@@ -144,6 +178,7 @@ interface TrackChain {
 interface DecodedElement {
   el: Element
   buffer: AudioBuffer
+  takes: AudioBuffer[]
 }
 
 interface BinauralNodes {
@@ -160,16 +195,81 @@ function loopRegion(buffer: AudioBuffer, declared: number | null | undefined): n
   return pad
 }
 
-function startLoop(src: AudioBufferSourceNode, buffer: AudioBuffer, declared: number | null | undefined) {
+function startLoop(
+  src: AudioBufferSourceNode,
+  buffer: AudioBuffer,
+  declared: number | null | undefined,
+  phase = 0,
+  elapsed = 0,
+) {
   src.loop = true
   const pad = loopRegion(buffer, declared)
   if (pad === null) {
-    src.start()
+    src.start(0, loopStartOffset(phase, buffer.duration, elapsed))
     return
   }
   src.loopStart = pad
   src.loopEnd = pad + declared!
-  src.start(0, pad)
+  src.start(0, pad + loopStartOffset(phase, declared!, elapsed))
+}
+
+function takeClip(buffer: AudioBuffer, declared: number | null | undefined): TakeClip {
+  const pad = loopRegion(buffer, declared)
+  if (pad === null) return { buffer, offset: 0, duration: buffer.duration }
+  return { buffer, offset: pad, duration: declared! }
+}
+
+function skipInto(clip: TakeClip, skip: number): TakeClip {
+  return { ...clip, offset: clip.offset + skip, duration: clip.duration - skip }
+}
+
+function clipsFor({ el, buffer, takes }: DecodedElement): TakeClip[] {
+  return [
+    takeClip(buffer, el.duration_s),
+    ...takes.map((take, i) => takeClip(take, el.takes[i]?.duration_s)),
+  ]
+}
+
+function playTake(
+  ctx: BaseAudioContext,
+  input: AudioNode,
+  clip: TakeClip,
+  when: number,
+  crossfade: number,
+  fadeIn: boolean,
+  voices: Set<AudioBufferSourceNode> | null,
+): void {
+  const src = ctx.createBufferSource()
+  src.buffer = clip.buffer
+
+  const gain = ctx.createGain()
+  if (crossfade > 0) {
+    if (fadeIn) gain.gain.setValueCurveAtTime(equalPowerCurve(true), when, crossfade)
+    gain.gain.setValueCurveAtTime(equalPowerCurve(false), when + clip.duration - crossfade, crossfade)
+  }
+  src.connect(gain)
+  gain.connect(input)
+
+  if (voices) {
+    voices.add(src)
+    src.onended = () => {
+      voices.delete(src)
+      try { gain.disconnect() } catch {}
+    }
+  }
+
+  src.start(when, clip.offset, clip.duration)
+}
+
+function scheduleTakes(ctx: BaseAudioContext, takes: TakeLane, now: number, horizon: number): void {
+  if (takes.nextAt < now) takes.nextAt = now + EVENT_BACKLOG_RESET_S
+  while (takes.nextAt < horizon) {
+    const take = nextTake(takes.rng, takes.clips.length, takes.current)
+    const clip = takes.clips[take]
+    playTake(ctx, takes.input, clip, takes.nextAt, takes.crossfade, true, takes.voices)
+    takes.current = take
+    takes.nextAt += Math.max(clip.duration - takes.crossfade, takes.crossfade)
+  }
 }
 
 export function isCanonicalBand(band: EQBand): boolean {
@@ -220,6 +320,42 @@ function createCorrectiveFilters(
     filter.gain.value = band.gain
     return filter
   })
+}
+
+function buildCorrection(
+  ctx: BaseAudioContext,
+  from: AudioNode,
+  to: AudioNode,
+  bands: EQBand[],
+): Correction {
+  const filters = createCorrectiveFilters(ctx, bands)
+  const output = ctx.createGain()
+  const tail = filters.reduce<AudioNode>((prev, filter) => {
+    prev.connect(filter)
+    return filter
+  }, from)
+  tail.connect(output)
+  output.connect(to)
+  return { head: filters[0] ?? output, output }
+}
+
+function swapCorrection(ctx: BaseAudioContext, track: TrackNode, bands: EQBand[]) {
+  const old = track.correction
+  const next = buildCorrection(ctx, track.input, track.filters[0], bands)
+  const t = ctx.currentTime
+  next.output.gain.setValueAtTime(0, t)
+  next.output.gain.linearRampToValueAtTime(1, t + CORRECTION_FADE_S)
+  old.output.gain.setValueAtTime(1, t)
+  old.output.gain.linearRampToValueAtTime(0, t + CORRECTION_FADE_S)
+  track.correction = next
+
+  const timer = ctx.createConstantSource()
+  timer.onended = () => {
+    try { track.input.disconnect(old.head) } catch {}
+    try { old.output.disconnect() } catch {}
+  }
+  timer.start()
+  timer.stop(t + CORRECTION_FADE_S)
 }
 
 function buildImpulseResponse(ctx: BaseAudioContext, random: () => number = Math.random, duration = REVERB_IR_DURATION_S, decay = REVERB_IR_DECAY): AudioBuffer {
@@ -276,11 +412,13 @@ function createMasterLimiter(ctx: BaseAudioContext): DynamicsCompressorNode {
 }
 
 function stopVoices(track: TrackNode, at: number) {
-  if (!track.lane) return
-  track.lane.voices.forEach((voice) => {
-    try { voice.stop(at) } catch {}
-  })
-  track.lane.voices.clear()
+  for (const voices of [track.lane?.voices, track.takes?.voices]) {
+    if (!voices) continue
+    voices.forEach((voice) => {
+      try { voice.stop(at) } catch {}
+    })
+    voices.clear()
+  }
 }
 
 function disconnectTrack(track: TrackNode) {
@@ -336,12 +474,7 @@ function buildTrackChain(
   rumble.frequency.value = RUMBLE_FREQ_HZ
   rumble.Q.value = RUMBLE_Q
 
-  const corrective = createCorrectiveFilters(ctx, params.bands)
-  const head: AudioNode = corrective.reduce<AudioNode>((prev, filter) => {
-    prev.connect(filter)
-    return filter
-  }, rumble)
-  head.connect(lowFilter)
+  const correction = buildCorrection(ctx, rumble, lowFilter, params.bands)
 
   const masterGain = ctx.createGain()
   masterGain.gain.value = params.gain
@@ -356,7 +489,7 @@ function buildTrackChain(
   dryGain.connect(bus)
   wetGain.connect(reverb)
 
-  return { input: rumble, filters, masterGain, panner, dryGain, wetGain }
+  return { input: rumble, correction, filters, masterGain, panner, dryGain, wetGain }
 }
 
 function triggerOneShot(
@@ -414,6 +547,7 @@ export function useAudioEngine() {
   const binauralRef = useRef<BinauralNodes | null>(null)
   const binauralLeftHzRef = useRef(200)
   const binauralRightHzRef = useRef(208)
+  const epochRef = useRef(0)
 
   const schedulerRef = useRef<number | null>(null)
   const lookaheadRef = useRef(LOOKAHEAD_S)
@@ -423,7 +557,7 @@ export function useAudioEngine() {
   const animateSnapshotRef = useRef<Map<string, { vol: number; pan: number; depth: number }>>(new Map())
   const animateStateRef = useRef<Map<string, { vol: number; pan: number; depth: number; velVol: number; velPan: number; velDepth: number; phasePan: number; phaseDepth: number }>>(new Map())
   const animateCallbackRef = useRef<((values: Map<string, { vol: number; pan: number; depth: number }>) => void) | null>(null)
-  const animateMutedRef = useRef<Set<string>>(new Set())
+  const mutedRef = useRef<Map<string, boolean>>(new Map())
 
   const getContext = useCallback(() => {
     if (!ctxRef.current) {
@@ -460,6 +594,11 @@ export function useAudioEngine() {
     const horizon = now + lookaheadRef.current
 
     tracksRef.current.forEach((track) => {
+      if (track.takes) {
+        scheduleTakes(ctx, track.takes, now, horizon + TAKE_LOOKAHEAD_S)
+        return
+      }
+
       const lane = track.lane
       if (!lane) return
       if (lane.nextAt < now) lane.nextAt = now + EVENT_BACKLOG_RESET_S
@@ -491,7 +630,7 @@ export function useAudioEngine() {
   const syncScheduler = useCallback(() => {
     let hasLane = false
     tracksRef.current.forEach((track) => {
-      if (track.lane) hasLane = true
+      if (track.lane || track.takes) hasLane = true
     })
 
     if (!hasLane) {
@@ -508,99 +647,146 @@ export function useAudioEngine() {
   function startFromDecoded(ctx: AudioContext, decoded: DecodedElement[]) {
     tracksRef.current.forEach((track) => releaseTrack(ctx, track))
     tracksRef.current.clear()
+    epochRef.current = ctx.currentTime
+    for (const item of decoded) startTrack(ctx, item)
+    syncScheduler()
+  }
 
-    for (const { el, buffer } of decoded) {
-      const eq = eqStateRef.current.get(el.label) ?? buildEQState(el.eq_json ?? undefined)
-      const vol = volumeStateRef.current.has(el.label)
-        ? volumeStateRef.current.get(el.label)!
-        : el.volume
-      const pan = panStateRef.current.has(el.label)
-        ? panStateRef.current.get(el.label)!
-        : (el.pan ?? 0)
-      const depth = depthStateRef.current.get(el.label) ?? 0
-      const bus = analyserRef.current ?? ctx.destination
-      const reverb = reverbRef.current ?? createReverbBus(ctx, bus)
-      reverbRef.current = reverb
+  function startTrack(ctx: AudioContext, item: DecodedElement) {
+    const { el, buffer } = item
+    const eq = eqStateRef.current.get(el.label) ?? buildEQState(el.eq_json ?? undefined)
+    const vol = volumeStateRef.current.has(el.label)
+      ? volumeStateRef.current.get(el.label)!
+      : el.volume
+    const pan = panStateRef.current.has(el.label)
+      ? panStateRef.current.get(el.label)!
+      : (el.pan ?? 0)
+    const depth = depthStateRef.current.get(el.label) ?? 0
+    const bus = analyserRef.current ?? ctx.destination
+    const reverb = reverbRef.current ?? createReverbBus(ctx, bus)
+    reverbRef.current = reverb
 
-      const chain = buildTrackChain(ctx, bus, reverb, {
-        eq,
-        bands: correctiveBands(el.eq_json ?? undefined),
-        gain: trackGain(vol),
-        pan,
-        depth,
-      })
+    const chain = buildTrackChain(ctx, bus, reverb, {
+      eq,
+      bands: correctiveBands(el.eq_json ?? undefined),
+      gain: (mutedRef.current.get(el.label) ?? el.muted) ? 0 : trackGain(vol),
+      pan,
+      depth,
+    })
 
-      if (el.playback === 'oneshot') {
-        const [minS, maxS] = intervalStateRef.current.get(el.label) ?? intervalsFor(el)
-        tracksRef.current.set(el.label, {
-          ...chain,
-          source: null,
-          pitchNode: null,
-          basePan: pan,
-          lane: {
-            buffer,
-            rng: Math.random,
-            voices: new Set(),
-            nextAt: ctx.currentTime + firstTriggerDelay(Math.random, minS, buffer.duration),
-            minS,
-            maxS,
-          },
-        })
-        continue
-      }
-
-      const pitchNode = new SoundTouchNode(ctx)
-      pitchNode.pitch!.value = pitchRef.current
-      pitchNode.connect(chain.input)
-
-      const src = ctx.createBufferSource()
-      src.buffer = buffer
-      src.connect(pitchNode)
-      startLoop(src, buffer, el.duration_s)
-
+    if (el.playback === 'oneshot') {
+      const [minS, maxS] = intervalStateRef.current.get(el.label) ?? intervalsFor(el)
       tracksRef.current.set(el.label, {
         ...chain,
-        source: src,
+        source: null,
+        pitchNode: null,
+        basePan: pan,
+        takes: null,
+        lane: {
+          buffer,
+          rng: Math.random,
+          voices: new Set(),
+          nextAt: ctx.currentTime + firstTriggerDelay(Math.random, minS, buffer.duration),
+          minS,
+          maxS,
+        },
+      })
+      return
+    }
+
+    const pitchNode = new SoundTouchNode(ctx)
+    pitchNode.pitch!.value = pitchRef.current
+    pitchNode.connect(chain.input)
+
+    const clips = clipsFor(item)
+    if (clips.length > 1) {
+      const crossfade = takeCrossfade(clips.map((clip) => clip.duration))
+      const voices = new Set<AudioBufferSourceNode>()
+      const now = ctx.currentTime
+      const skip = takeSkip(el.loop_phase, clips[0].duration, crossfade)
+      playTake(ctx, pitchNode, skipInto(clips[0], skip), now, crossfade, false, voices)
+      tracksRef.current.set(el.label, {
+        ...chain,
+        source: null,
         pitchNode,
         basePan: pan,
         lane: null,
+        takes: {
+          clips,
+          rng: Math.random,
+          voices,
+          current: 0,
+          nextAt: now + Math.max(clips[0].duration - skip - crossfade, crossfade),
+          crossfade,
+          input: pitchNode,
+        },
       })
+      return
     }
 
-    syncScheduler()
+    const src = ctx.createBufferSource()
+    src.buffer = buffer
+    src.connect(pitchNode)
+    startLoop(src, buffer, el.duration_s, el.loop_phase, ctx.currentTime - epochRef.current)
+
+    tracksRef.current.set(el.label, {
+      ...chain,
+      source: src,
+      pitchNode,
+      basePan: pan,
+      lane: null,
+      takes: null,
+    })
   }
 
   async function decodeElements(elements: Element[]): Promise<DecodedElement[]> {
     const ctx = getContext()
     const cache = bufferCacheRef.current
+    const fetchBuffer = async (url: string, label: string): Promise<AudioBuffer> => {
+      const cached = cache.get(url)
+      if (cached) return cached
+      const res = await fetch(apiUrl(url), { headers: authHeaders() })
+      if (!res.ok) {
+        throw new Error(`Failed to load audio for ${label}: ${res.status}`)
+      }
+      return ctx.decodeAudioData(await res.arrayBuffer())
+    }
     const decoded = await Promise.all(
-      elements.map(async (el) => {
-        if (!el.audio_url) {
-          throw new Error(`Element ${el.label} has no audio_url`)
-        }
-        const cached = cache.get(el.audio_url)
-        if (cached) return { el, buffer: cached }
-        const res = await fetch(apiUrl(el.audio_url), { headers: authHeaders() })
-        if (!res.ok) {
-          throw new Error(`Failed to load audio for ${el.label}: ${res.status}`)
-        }
-        const arrayBuffer = await res.arrayBuffer()
-        const buffer = await ctx.decodeAudioData(arrayBuffer)
-        return { el, buffer }
+      elements.filter((el) => el.audio_url !== null).map(async (el) => {
+        const [buffer, ...takes] = await Promise.all([
+          fetchBuffer(el.audio_url!, el.label),
+          ...(el.takes ?? []).map((take) => fetchBuffer(take.audio_url, el.label)),
+        ])
+        return { el, buffer, takes }
       })
     )
     cache.clear()
-    for (const { el, buffer } of decoded) cache.set(el.audio_url!, buffer)
+    for (const { el, buffer, takes } of decoded) {
+      cache.set(el.audio_url!, buffer)
+      for (const [i, take] of (el.takes ?? []).entries()) cache.set(take.audio_url, takes[i])
+    }
     return decoded
   }
 
-  const load = useCallback(async (elements: Element[]) => {
+  const load = useCallback(async (elements: Element[], resume = true, keep = false) => {
     const ctx = getContext()
-    if (ctx.state === 'suspended') await ctx.resume()
+    if (resume && ctx.state === 'suspended') await ctx.resume()
     await ensureWorklet(ctx)
-    decodedRef.current = await decodeElements(elements)
-    startFromDecoded(ctx, decodedRef.current)
-  }, [getContext])
+    const decoded = await decodeElements(elements)
+    if (ctxRef.current !== ctx) return
+    decodedRef.current = decoded
+    if (!keep) return startFromDecoded(ctx, decoded)
+    decoded
+      .filter(({ el }) => !tracksRef.current.has(el.label))
+      .forEach((item) => startTrack(ctx, item))
+    syncScheduler()
+  }, [getContext, syncScheduler])
+
+  const join = useCallback(
+    (element: Element) =>
+      load([...decodedRef.current.map(({ el }) => el), element], false, true),
+    [load],
+  )
 
   const start = useCallback(async () => {
     const ctx = getContext()
@@ -619,9 +805,19 @@ export function useAudioEngine() {
   const setVolume = useCallback((label: string, volume: number) => {
     volumeStateRef.current.set(label, volume)
     const track = tracksRef.current.get(label)
-    if (track) {
+    if (track && !mutedRef.current.get(label)) {
       track.masterGain.gain.setTargetAtTime(trackGain(volume), getContext().currentTime, 0.05)
     }
+  }, [getContext])
+
+  const setMuted = useCallback((label: string, muted: boolean) => {
+    mutedRef.current.set(label, muted)
+    const track = tracksRef.current.get(label)
+    if (!track) return
+    const volume = volumeStateRef.current.get(label)
+      ?? decodedRef.current.find((d) => d.el.label === label)?.el.volume
+      ?? 0
+    track.masterGain.gain.setTargetAtTime(muted ? 0 : trackGain(volume), getContext().currentTime, 0.05)
   }, [getContext])
 
   const setTuning = useCallback((freqHz: number) => {
@@ -779,7 +975,7 @@ export function useAudioEngine() {
         if (!push) continue
 
         const track = tracksRef.current.get(label)
-        if (track && ctx && !animateMutedRef.current.has(label)) {
+        if (track && ctx && !mutedRef.current.get(label)) {
           const t = ctx.currentTime
           track.masterGain.gain.setTargetAtTime(trackGain(s.vol), t, 1.5)
           track.panner.pan.setTargetAtTime(s.pan, t, 1.5)
@@ -805,7 +1001,7 @@ export function useAudioEngine() {
       const track = tracksRef.current.get(label)
       if (track && ctx) {
         const t = ctx.currentTime
-        track.masterGain.gain.setTargetAtTime(trackGain(snap.vol), t, 0.08)
+        track.masterGain.gain.setTargetAtTime(mutedRef.current.get(label) ? 0 : trackGain(snap.vol), t, 0.08)
         track.panner.pan.setTargetAtTime(snap.pan, t, 0.08)
         track.dryGain.gain.setTargetAtTime(dryGainFor(snap.depth), t, 0.08)
         track.wetGain.gain.setTargetAtTime(wetGainFor(snap.depth), t, 0.08)
@@ -816,6 +1012,36 @@ export function useAudioEngine() {
     animateStateRef.current.clear()
   }, [])
 
+  const applyMix = useCallback((element: Element) => {
+    const index = decodedRef.current.findIndex((d) => d.el.id === element.id)
+    if (index < 0) return
+    const item = decodedRef.current[index]
+    const el = { ...item.el, ...mixOf(element) }
+    decodedRef.current[index] = { ...item, el }
+
+    const track = tracksRef.current.get(el.label)
+    const bands = correctiveBands(el.eq_json ?? undefined)
+    if (track && JSON.stringify(bands) !== JSON.stringify(correctiveBands(item.el.eq_json ?? undefined))) {
+      swapCorrection(getContext(), track, bands)
+    }
+    setVolume(el.label, el.volume)
+    setMuted(el.label, el.muted)
+    setEQ(el.label, buildEQState(el.eq_json ?? undefined))
+
+    const drift = animateStateRef.current.get(el.label)
+    if (!drift) {
+      setPan(el.label, el.pan)
+      setDepth(el.label, el.depth)
+      return
+    }
+    drift.vol = el.volume
+    drift.velVol = 0
+    animateSnapshotRef.current.set(el.label, { vol: el.volume, pan: el.pan, depth: el.depth })
+    panStateRef.current.set(el.label, el.pan)
+    depthStateRef.current.set(el.label, el.depth)
+    if (track) track.basePan = el.pan
+  }, [getContext, setVolume, setMuted, setEQ, setPan, setDepth])
+
   const stop = useCallback(() => {
     cancelAnimationFrame(animateRafRef.current)
     animateCallbackRef.current = null
@@ -825,14 +1051,13 @@ export function useAudioEngine() {
     stopBinaural()
     tracksRef.current.forEach((track) => {
       if (track.source) { try { track.source.stop() } catch {} }
-      track.lane?.voices.forEach((voice) => {
-        try { voice.stop() } catch {}
-      })
+      stopVoices(track, 0)
     })
     tracksRef.current.clear()
     decodedRef.current = []
     bufferCacheRef.current.clear()
     volumeStateRef.current.clear()
+    mutedRef.current.clear()
     eqStateRef.current.clear()
     panStateRef.current.clear()
     depthStateRef.current.clear()
@@ -858,6 +1083,7 @@ export function useAudioEngine() {
       }
       decodedRef.current = decodedRef.current.filter((d) => d.el.label !== label)
       volumeStateRef.current.delete(label)
+      mutedRef.current.delete(label)
       eqStateRef.current.delete(label)
       panStateRef.current.delete(label)
       depthStateRef.current.delete(label)
@@ -881,26 +1107,28 @@ export function useAudioEngine() {
     limiter.connect(offline.destination)
     const reverb = createReverbBus(offline, limiter, mulberry32(EXPORT_SEED >>> 0))
 
-    for (const { el, buffer } of decodedRef.current) {
-      const liveTrack = tracksRef.current.get(el.label)
-      const eq: EQState = liveTrack ? {
-        low: liveTrack.filters[0].gain.value,
-        mid: liveTrack.filters[1].gain.value,
-        high: liveTrack.filters[2].gain.value,
-      } : buildEQState(el.eq_json ?? undefined)
-
+    for (const item of decodedRef.current) {
+      const { el, buffer } = item
+      const { volume, eq, pan, depth } = exportLevels(
+        el,
+        {
+          muted: mutedRef.current.get(el.label),
+          volume: volumeStateRef.current.get(el.label),
+          eq: eqStateRef.current.get(el.label),
+          pan: panStateRef.current.get(el.label),
+          depth: depthStateRef.current.get(el.label),
+        },
+        buildEQState(el.eq_json ?? undefined),
+      )
       const isEvent = el.playback === 'oneshot'
-      const pan = liveTrack
-        ? (isEvent ? liveTrack.basePan : liveTrack.panner.pan.value)
-        : (el.pan ?? 0)
 
       const rng = mulberry32((EXPORT_SEED ^ el.id) >>> 0)
       const chain = buildTrackChain(offline, limiter, reverb, {
         eq,
         bands: correctiveBands(el.eq_json ?? undefined),
-        gain: liveTrack ? liveTrack.masterGain.gain.value : trackGain(el.volume),
+        gain: trackGain(volume),
         pan,
-        depth: depthStateRef.current.get(el.label) ?? 0,
+        depth,
       })
 
       if (isEvent) {
@@ -915,10 +1143,23 @@ export function useAudioEngine() {
       offlinePitchNode.pitch!.value = pitchRef.current
       offlinePitchNode.connect(chain.input)
 
+      const clips = clipsFor(item)
+      if (clips.length > 1) {
+        const crossfade = takeCrossfade(clips.map((clip) => clip.duration))
+        const skip = takeSkip(el.loop_phase, clips[0].duration, crossfade)
+        const plan = planTakes(rng, seconds + skip, clips.map((clip) => clip.duration), crossfade)
+        plan.forEach((segment, i) => {
+          const clip = i === 0 ? skipInto(clips[0], skip) : clips[segment.take]
+          const at = i === 0 ? 0 : segment.at - skip
+          playTake(offline, offlinePitchNode, clip, at, crossfade, i > 0, null)
+        })
+        continue
+      }
+
       const src = offline.createBufferSource()
       src.buffer = buffer
       src.connect(offlinePitchNode)
-      startLoop(src, buffer, el.duration_s)
+      startLoop(src, buffer, el.duration_s, el.loop_phase)
     }
 
     const rendered = await offline.startRendering()
@@ -932,9 +1173,5 @@ export function useAudioEngine() {
     URL.revokeObjectURL(url)
   }, [])
 
-  const setAnimateMuted = useCallback((muted: Set<string>) => {
-    animateMutedRef.current = muted
-  }, [])
-
-  return { load, start, pause, setVolume, setEQ, setPan, setDepth, setTuning, setEventInterval, stop, forget, exportMix, getAnalyser, startAnimate, stopAnimate, setAnimateMuted, startBinaural, stopBinaural, setBinauralFreqs }
+  return { load, join, start, pause, setVolume, setMuted, setEQ, setPan, setDepth, setTuning, setEventInterval, applyMix, stop, forget, exportMix, getAnalyser, startAnimate, stopAnimate, startBinaural, stopBinaural, setBinauralFreqs }
 }

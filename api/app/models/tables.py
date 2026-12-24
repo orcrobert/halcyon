@@ -5,6 +5,7 @@ from sqlalchemy import JSON, Column, DateTime, UniqueConstraint
 from sqlmodel import Field, Relationship, SQLModel
 
 from api.app.config import DEFAULT_DURATION_S
+from api.app.models.ids import never_reuse_ids
 
 
 def utcnow() -> datetime:
@@ -72,6 +73,7 @@ class UserSettings(SQLModel, table=True):
     decomposer_prompt: str | None = None
     theme: str | None = None
     review_decomposition: bool | None = None
+    texture_takes: int | None = None
     reduce_blur: bool | None = None
     modal_token_id: str | None = None
     modal_token_secret_enc: str | None = None
@@ -130,6 +132,7 @@ class Atmosphere(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     user_id: int = Field(foreign_key="users.id", index=True, ondelete="CASCADE")
     title: str | None = None
+    favourite: bool | None = None
     prompt: str
     duration_s: int | None = DEFAULT_DURATION_S
     use_events: bool | None = None
@@ -141,6 +144,11 @@ class Atmosphere(SQLModel, table=True):
     current_stage: str | None = None
     stage_detail: str | None = None
     error: str | None = None
+    run_token: str | None = None
+    plan_unreviewed: bool | None = None
+    queued_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
     decomposed_json: dict[str, Any] | None = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )
@@ -191,11 +199,16 @@ class Element(SQLModel, table=True):
         default=None, sa_column=Column(JSON, nullable=True)
     )
     quality_dismissed: bool | None = None
+    takes_json: list[dict[str, Any]] | None = Field(
+        default=None, sa_column=Column(JSON, nullable=True)
+    )
 
     volume: float = 0.8
     pan: float = 0.0
     depth: float = 0.0
     tuning_hz: float = 440.0
+    muted: bool | None = None
+    loop_phase: float | None = None
     eq_json: list[dict[str, Any]] | None = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )
@@ -208,3 +221,6 @@ class Element(SQLModel, table=True):
     )
 
     atmosphere: Atmosphere = Relationship(back_populates="elements")
+
+
+never_reuse_ids(User, GeneratorProfile, Atmosphere, Element)

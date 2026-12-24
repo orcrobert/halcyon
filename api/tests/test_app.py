@@ -51,13 +51,18 @@ def test_the_api_surface_is_the_documented_one(client):
         "/api/admin/updates/check",
         "/api/atmospheres",
         "/api/atmospheres/{atmosphere_id}",
+        "/api/atmospheres/{atmosphere_id}/retry",
+        "/api/atmospheres/{atmosphere_id}/cancel",
         "/api/atmospheres/{atmosphere_id}/regenerate",
         "/api/atmospheres/{atmosphere_id}/decomposition",
         "/api/atmospheres/{atmosphere_id}/decomposition/revise",
         "/api/atmospheres/{atmosphere_id}/quality/dismiss",
+        "/api/atmospheres/{atmosphere_id}/elements",
+        "/api/atmospheres/{atmosphere_id}/reset",
         "/api/elements/{element_id}",
         "/api/elements/{element_id}/reset",
         "/api/elements/{element_id}/regenerate",
+        "/api/elements/{element_id}/duplicate",
         "/api/elements/{element_id}/audio",
     }
 
@@ -80,6 +85,20 @@ def test_init_db_backfills_columns_added_after_first_boot(client):
     assert "decomposer_prompt" in {
         c["name"] for c in inspect(engine).get_columns("user_settings")
     }
+
+
+def test_init_db_adds_the_muted_column_to_existing_layers(client):
+    from sqlalchemy import inspect, text
+
+    from api.app.db import get_engine, init_db
+
+    engine = get_engine()
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE elements DROP COLUMN muted"))
+
+    init_db()
+
+    assert "muted" in {c["name"] for c in inspect(engine).get_columns("elements")}
 
 
 def test_frontend_build_is_served_at_the_root(tmp_path, monkeypatch):
@@ -137,3 +156,19 @@ def test_frontend_route_does_not_serve_files_outside_the_build(tmp_path, monkeyp
         ):
             response = test_client.get(path)
             assert "do-not-leak" not in response.text, path
+
+
+def test_init_db_adds_the_loop_phase_column_to_existing_layers(client, auth, ready_atmosphere):
+    from sqlalchemy import inspect, text
+
+    from api.app.db import get_engine, init_db
+
+    engine = get_engine()
+    with engine.begin() as connection:
+        connection.execute(text("ALTER TABLE elements DROP COLUMN loop_phase"))
+
+    init_db()
+
+    assert "loop_phase" in {c["name"] for c in inspect(engine).get_columns("elements")}
+    body = client.get(f"/api/atmospheres/{ready_atmosphere}", headers=auth).json()
+    assert [e["loop_phase"] for e in body["data"]["elements"]] == [0.0, 0.0]

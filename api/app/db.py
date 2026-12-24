@@ -9,7 +9,12 @@ from api.app.config import settings
 _engine: Engine | None = None
 
 
+def _casefold(value: str | None) -> str | None:
+    return None if value is None else value.casefold()
+
+
 def _apply_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
+    dbapi_connection.create_function("casefold", 1, _casefold, deterministic=True)
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA foreign_keys=ON")
@@ -52,10 +57,13 @@ def _add_missing_columns(engine: Engine) -> None:
 
 def init_db() -> None:
     import api.app.models.tables  # noqa: F401
+    from api.app.models.ids import seed_id_counters
 
     engine = get_engine()
     SQLModel.metadata.create_all(engine)
     _add_missing_columns(engine)
+    with engine.begin() as connection:
+        seed_id_counters(connection)
 
 
 def session_scope() -> Session:

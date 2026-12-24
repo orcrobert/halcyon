@@ -14,6 +14,9 @@ MAX_DURATION_S = 120
 
 BED_CLIP_S = 4
 EVENT_CLIP_S = 2
+DEFAULT_TEXTURE_TAKES = 2
+MIN_TEXTURE_TAKES = 1
+MAX_TEXTURE_TAKES = 3
 ROLE_INTERVALS = {
     "rare": (30.0, 90.0),
     "occasional": (8.0, 25.0),
@@ -22,9 +25,15 @@ ROLE_INTERVALS = {
 MIN_INTERVAL_S = 1.0
 MAX_INTERVAL_S = 300.0
 MAX_REVIEW_LAYERS = 12
+MAX_TITLE_LENGTH = 120
+MAX_SEARCH_LENGTH = 200
 MIN_STYLE_S = 1.5
 MAX_STYLE_S = 4.5
 MAX_STYLE_BYTES = 4 * 1024 * 1024
+DEFAULT_BASE_URLS = {
+    "ollama": "http://localhost:11434",
+    "openai": "https://api.openai.com/v1",
+}
 
 logger = logging.getLogger(__name__)
 
