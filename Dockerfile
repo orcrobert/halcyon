@@ -8,7 +8,7 @@ COPY frontend/ ./
 RUN npm run build
 
 
-FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS python-build
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d AS python-build
 WORKDIR /build
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -28,7 +28,7 @@ FROM node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d68
 RUN npm install -g --prefix /opt/cli @anthropic-ai/claude-code @openai/codex
 
 
-FROM python:3.11-slim@sha256:d53230baf257e695b3d3096b8bfe47bb24ebde171eb74b9d3c5164cf017849cf AS runtime
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d AS runtime
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
